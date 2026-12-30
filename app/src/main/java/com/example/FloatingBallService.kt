@@ -31,8 +31,8 @@ class FloatingBallService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         ballView = Ball3DView(this)
 
-        // 76dp floating orb size (compact and easy to tap)
-        val sizePx = (76 * resources.displayMetrics.density).toInt()
+        // 78dp floating orb size (compact, crisp detail for Clock & 3D Earth)
+        val sizePx = (78 * resources.displayMetrics.density).toInt()
 
         params = WindowManager.LayoutParams(
             sizePx,
@@ -53,6 +53,7 @@ class FloatingBallService : Service() {
         var initialTouchX = 0f
         var initialTouchY = 0f
         var isDragging = false
+        var longPressHandled = false
 
         val gestureDetector = GestureDetector(
             this,
@@ -60,16 +61,27 @@ class FloatingBallService : Service() {
                 override fun onDown(e: MotionEvent): Boolean = true
 
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                    if (!isDragging) ballView.spin(e.rawX, e.rawY)
+                    if (!isDragging && !longPressHandled) {
+                        ballView.onSingleTap(e.rawX, e.rawY)
+                    }
                     return true
                 }
 
+                override fun onLongPress(e: MotionEvent) {
+                    if (!isDragging) {
+                        longPressHandled = true
+                        ballView.cycleMode() // Cycle indefinitely: BP -> Clock -> Globe -> BP
+                    }
+                }
+
                 override fun onDoubleTap(e: MotionEvent): Boolean {
-                    stopSelf() // Exit app cleanly on double touch
+                    stopSelf() // Exit app cleanly on double touch in any mode
                     return true
                 }
             }
-        )
+        ).apply {
+            setIsLongpressEnabled(true)
+        }
 
         ballView.setOnTouchListener { _, event ->
             gestureDetector.onTouchEvent(event)
@@ -81,16 +93,22 @@ class FloatingBallService : Service() {
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     isDragging = false
+                    longPressHandled = false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - initialTouchX).toInt()
-                    val dy = (event.rawY - initialTouchY).toInt()
-                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
-                        isDragging = true
-                        params.x = initialX + dx
-                        params.y = initialY + dy
-                        windowManager.updateViewLayout(ballView, params)
+                    if (!longPressHandled) {
+                        val dx = (event.rawX - initialTouchX).toInt()
+                        val dy = (event.rawY - initialTouchY).toInt()
+                        if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                            isDragging = true
+                            params.x = initialX + dx
+                            params.y = initialY + dy
+                            windowManager.updateViewLayout(ballView, params)
+                        }
                     }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    longPressHandled = false
                 }
             }
             true
@@ -104,14 +122,14 @@ class FloatingBallService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(
             channelId,
-            "Floating BP Orb",
+            "Floating Bob",
             NotificationManager.IMPORTANCE_MIN
         )
         manager.createNotificationChannel(channel)
 
         val notification = Notification.Builder(this, channelId)
-            .setContentTitle("BP Orb Active")
-            .setContentText("Single tap to spin • Double tap to exit")
+            .setContentTitle("Bob Active")
+            .setContentText("Tap: spin • Hold: switch mode • 2× tap: exit")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .build()
 

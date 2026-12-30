@@ -19,26 +19,18 @@ import javax.crypto.spec.SecretKeySpec
 class EliteRandomEngine {
 
     private val osCsprng = SecureRandom()
-
-    // --- NIST SP 800-90A HMAC_DRBG (SHA-512, 64-byte state) ---
     private var drbgKey = ByteArray(64)
     private var drbgV = ByteArray(64) { 0x01 }
-
-    // --- RFC 8439 ChaCha20 State ---
     private var chachaKey = ByteArray(32)
     private var chachaCounter = 1
-
-    // --- Xoshiro256++ State (4 x 64-bit words) ---
     private val xoshiro = LongArray(4)
 
     init {
         val initialSeed = ByteArray(96)
         osCsprng.nextBytes(initialSeed)
         hmacDrbgUpdate(initialSeed)
-
         osCsprng.nextBytes(chachaKey)
 
-        // Seed Xoshiro256++ from OS CSPRNG via SplitMix64 avalanche
         var smState = nextOsLong()
         for (i in 0 until 4) {
             smState = splitMix64(smState)
@@ -46,11 +38,6 @@ class EliteRandomEngine {
         }
     }
 
-    /**
-     * Generates a single cryptographically fair boolean result:
-     * true  = Banker (B / Deep Ruby Red)
-     * false = Player (P / Deep Royal Sapphire Blue)
-     */
     @Synchronized
     fun nextBankerOrPlayer(touchX: Float = 0f, touchY: Float = 0f): Boolean {
         val freshEntropy = ByteArray(56)

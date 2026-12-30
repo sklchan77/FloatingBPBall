@@ -22,7 +22,7 @@ class MainActivity : Activity() {
             finish()
         } else if (!askedPermission) {
             askedPermission = true
-            Toast.makeText(this, "Allow 'Display over other apps' for BP Orb", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Allow 'Display over other apps' for Bob", Toast.LENGTH_LONG).show()
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")

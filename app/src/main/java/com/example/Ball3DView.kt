@@ -1,8 +1,11 @@
 package com.example.floatingbpball
 
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.*
+import android.os.Handler
+import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.animation.DecelerateInterpolator
@@ -11,13 +14,58 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
+enum class OrbMode {
+    BP,
+    CLOCK,
+    GLOBE;
+
+    fun next(): OrbMode = when (this) {
+        BP -> CLOCK
+        CLOCK -> GLOBE
+        GLOBE -> BP
+    }
+}
+
 class Ball3DView(context: Context) : View(context) {
 
+    var currentMode: OrbMode = OrbMode.BP
+        private set
+
     private val randomEngine = EliteRandomEngine()
+    private val clockRenderer = AnalogueClockRenderer()
+    private val globeRenderer = EarthGlobeRenderer(context.applicationContext)
+
+    // BP 3D spin state
     private var angleDeg = 0f
     private var hasSpun = false
     private var isSpinning = false
     private var spinAnimator: ValueAnimator? = null
+
+    // Smooth mode transition pulse animation
+    private var morphScale = 1f
+    private var morphGlowAlpha = 0
+    private var morphAnimator: ValueAnimator? = null
+
+    // Mode-aware background ticker (0% CPU in idle BP, 10Hz in Clock, 4Hz in Globe)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val tickerRunnable = object : Runnable {
+        override fun run() {
+            when (currentMode) {
+                OrbMode.CLOCK -> {
+                    invalidate()
+                    mainHandler.postDelayed(this, 100L) // Smooth 10Hz mechanical watch sweep
+                }
+                OrbMode.GLOBE -> {
+                    globeRenderer.renderFrame()
+                    invalidate()
+                    mainHandler.postDelayed(this, 250L) // Butter-smooth 4Hz live Earth & Sun update
+                }
+                OrbMode.BP -> {
+                    // Idle BP requires zero background polling
+                }
+            }
+        }
+    }
 
     // Luxury Dark Jewel Palette: Banker (Deep Ruby Crimson), Player (Deep Royal Sapphire), Idle (Obsidian)
     private val colorRed = Color.parseColor("#9E1324")
@@ -48,6 +96,11 @@ class Ball3DView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
+    private val morphRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3.5f
+        color = Color.parseColor("#F3DDA0")
+    }
 
     private var cx = 0f
     private var cy = 0f
@@ -64,7 +117,6 @@ class Ball3DView(context: Context) : View(context) {
         clipPath.reset()
         clipPath.addCircle(cx, cy, radius, Path.Direction.CW)
 
-        // Soft drop shadow beneath the floating orb
         shadowPaint.shader = RadialGradient(
             cx, cy + radius * 0.14f, radius * 1.15f,
             intArrayOf(Color.argb(120, 0, 0, 0), Color.TRANSPARENT),
@@ -72,7 +124,6 @@ class Ball3DView(context: Context) : View(context) {
             Shader.TileMode.CLAMP
         )
 
-        // 3D spherical lighting overlay tuned for rich dark jewel tones
         shadingPaint.shader = RadialGradient(
             cx - radius * 0.35f, cy - radius * 0.35f, radius * 1.45f,
             intArrayOf(
@@ -84,7 +135,6 @@ class Ball3DView(context: Context) : View(context) {
             Shader.TileMode.CLAMP
         )
 
-        // Crisp glossy highlight on upper-left curve
         specularPaint.shader = RadialGradient(
             cx - radius * 0.32f, cy - radius * 0.36f, radius * 0.45f,
             intArrayOf(Color.argb(195, 255, 255, 255), Color.TRANSPARENT),
@@ -92,7 +142,6 @@ class Ball3DView(context: Context) : View(context) {
             Shader.TileMode.CLAMP
         )
 
-        // Subtle silver-champagne reflective rim so the darker orb pops on any wallpaper
         rimPaint.shader = LinearGradient(
             cx - radius, cy - radius, cx + radius, cy + radius,
             Color.argb(165, 255, 255, 255),
@@ -102,15 +151,65 @@ class Ball3DView(context: Context) : View(context) {
 
         textPaint.textSize = radius * 0.95f
         textShadowPaint.textSize = radius * 0.95f
+
+        clockRenderer.updateMetrics(cx, cy, radius)
+        globeRenderer.updateMetrics(cx, cy, radius)
     }
 
-    fun spin(touchX: Float = 0f, touchY: Float = 0f) {
+    fun onSingleTap(touchX: Float = 0f, touchY: Float = 0f) {
+        if (currentMode == OrbMode.BP) {
+            spin(touchX, touchY)
+        }
+    }
+
+    /**
+     * Cycles infinitely on Long Press: BP -> Clock -> Globe -> BP
+     */
+    fun cycleMode() {
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        spinAnimator?.cancel()
+        isSpinning = false
+        mainHandler.removeCallbacks(tickerRunnable)
+
+        currentMode = currentMode.next()
+
+        if (currentMode == OrbMode.GLOBE) {
+            globeRenderer.renderFrame()
+        }
+
+        if (currentMode != OrbMode.BP) {
+            mainHandler.post(tickerRunnable)
+        }
+
+        // Elegant 320ms spring-like scale + champagne shimmer ring transition
+        morphAnimator?.cancel()
+        morphAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 320L
+            interpolator = DecelerateInterpolator(2.0f)
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                morphScale = 0.84f + 0.16f * t
+                morphGlowAlpha = ((1f - t) * 210f).toInt().coerceIn(0, 210)
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    morphScale = 1f
+                    morphGlowAlpha = 0
+                    invalidate()
+                }
+            })
+            start()
+        }
+    }
+
+    private fun spin(touchX: Float, touchY: Float) {
         if (isSpinning) return
         isSpinning = true
         hasSpun = true
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
 
-        val isBanker = randomEngine.nextBankerOrPlayer(touchX, touchY) // true = B (Ruby), false = P (Sapphire)
+        val isBanker = randomEngine.nextBankerOrPlayer(touchX, touchY)
         val startAngle = ((angleDeg % 360f) + 360f) % 360f
         val targetRemainder = if (isBanker) 0f else 180f
         val deltaToTarget = (targetRemainder - startAngle + 360f) % 360f
@@ -124,7 +223,7 @@ class Ball3DView(context: Context) : View(context) {
                 angleDeg = anim.animatedValue as Float
                 invalidate()
             }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
+            addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     isSpinning = false
                     angleDeg = targetRemainder
@@ -137,21 +236,43 @@ class Ball3DView(context: Context) : View(context) {
     }
 
     fun cleanup() {
+        mainHandler.removeCallbacks(tickerRunnable)
         spinAnimator?.cancel()
+        morphAnimator?.cancel()
+        globeRenderer.cleanup()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        // 1. Floating drop shadow
+        canvas.save()
+        if (morphScale != 1f) {
+            canvas.scale(morphScale, morphScale, cx, cy)
+        }
+
+        // Floating drop shadow common to all 3 orb modes
         canvas.drawCircle(cx, cy + radius * 0.12f, radius * 1.12f, shadowPaint)
 
-        // 2. Calculate 3D rotation phase
+        when (currentMode) {
+            OrbMode.BP -> drawBpOrb(canvas)
+            OrbMode.CLOCK -> clockRenderer.draw(canvas, clipPath)
+            OrbMode.GLOBE -> globeRenderer.draw(canvas)
+        }
+
+        // Subtle champagne shimmer ring when switching modes
+        if (morphGlowAlpha > 0) {
+            morphRingPaint.alpha = morphGlowAlpha
+            canvas.drawCircle(cx, cy, radius + 2f, morphRingPaint)
+        }
+
+        canvas.restore()
+    }
+
+    private fun drawBpOrb(canvas: Canvas) {
         val rad = Math.toRadians(angleDeg.toDouble())
         val cosA = cos(rad).toFloat()
         val sinA = sin(rad).toFloat()
 
-        // Smooth color transition between Deep Ruby (cosA = +1) and Deep Sapphire (cosA = -1)
         basePaint.color = if (!hasSpun) {
             colorIdle
         } else {
@@ -159,14 +280,11 @@ class Ball3DView(context: Context) : View(context) {
             blendColor(colorBlue, colorRed, fraction)
         }
 
-        // 3. Draw base sphere
         canvas.drawCircle(cx, cy, radius, basePaint)
 
-        // Clip interior 3D effects to sphere boundary
         canvas.save()
         canvas.clipPath(clipPath)
 
-        // 4. Draw rotating 3D meridian lines to emphasize spherical spin
         for (i in 0 until 3) {
             val mRad = rad + (i * Math.PI / 3.0)
             val halfWidth = abs(cos(mRad).toFloat()) * radius
@@ -174,7 +292,6 @@ class Ball3DView(context: Context) : View(context) {
             canvas.drawOval(ovalRect, meridianPaint)
         }
 
-        // 5. Draw 3D-projected letter wrapped onto the front/back hemisphere
         val label: String
         val scaleX: Float
         val offsetX: Float
@@ -206,12 +323,10 @@ class Ball3DView(context: Context) : View(context) {
             canvas.restore()
         }
 
-        // 6. Apply 3D shading + glossy specular highlight
         canvas.drawCircle(cx, cy, radius, shadingPaint)
         canvas.drawCircle(cx - radius * 0.28f, cy - radius * 0.30f, radius * 0.38f, specularPaint)
         canvas.restore()
 
-        // 7. Crisp glass-metallic edge rim
         canvas.drawCircle(cx, cy, radius - 1f, rimPaint)
     }
 
