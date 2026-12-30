@@ -60,7 +60,7 @@ class FloatingBallService : Service() {
                 override fun onDown(e: MotionEvent): Boolean = true
 
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                    if (!isDragging) ballView.spin()
+                    if (!isDragging) ballView.spin(e.rawX, e.rawY)
                     return true
                 }
 

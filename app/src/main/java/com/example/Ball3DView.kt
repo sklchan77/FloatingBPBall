@@ -6,7 +6,6 @@ import android.graphics.*
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.animation.DecelerateInterpolator
-import java.security.SecureRandom
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
@@ -14,16 +13,16 @@ import kotlin.math.sin
 
 class Ball3DView(context: Context) : View(context) {
 
-    private val random = SecureRandom()
+    private val randomEngine = EliteRandomEngine()
     private var angleDeg = 0f
     private var hasSpun = false
     private var isSpinning = false
     private var spinAnimator: ValueAnimator? = null
 
-    // Colors: Banker (Crimson Red), Player (Sapphire Blue), Idle (Obsidian)
-    private val colorRed = Color.parseColor("#E53935")
-    private val colorBlue = Color.parseColor("#1E88E5")
-    private val colorIdle = Color.parseColor("#263238")
+    // Luxury Dark Jewel Palette: Banker (Deep Ruby Crimson), Player (Deep Royal Sapphire), Idle (Obsidian)
+    private val colorRed = Color.parseColor("#9E1324")
+    private val colorBlue = Color.parseColor("#0F3878")
+    private val colorIdle = Color.parseColor("#1C242B")
 
     // Reusable Paints (zero allocations in onDraw)
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -32,12 +31,12 @@ class Ball3DView(context: Context) : View(context) {
     private val specularPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f
+        strokeWidth = 2.6f
     }
     private val meridianPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f
-        color = Color.argb(60, 255, 255, 255)
+        color = Color.argb(55, 255, 255, 255)
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -45,7 +44,7 @@ class Ball3DView(context: Context) : View(context) {
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
     private val textShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(120, 0, 0, 0)
+        color = Color.argb(140, 0, 0, 0)
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
@@ -68,36 +67,36 @@ class Ball3DView(context: Context) : View(context) {
         // Soft drop shadow beneath the floating orb
         shadowPaint.shader = RadialGradient(
             cx, cy + radius * 0.14f, radius * 1.15f,
-            intArrayOf(Color.argb(115, 0, 0, 0), Color.TRANSPARENT),
+            intArrayOf(Color.argb(120, 0, 0, 0), Color.TRANSPARENT),
             floatArrayOf(0.7f, 1.0f),
             Shader.TileMode.CLAMP
         )
 
-        // 3D spherical lighting overlay (top-left light source + deep edge shading)
+        // 3D spherical lighting overlay tuned for rich dark jewel tones
         shadingPaint.shader = RadialGradient(
             cx - radius * 0.35f, cy - radius * 0.35f, radius * 1.45f,
             intArrayOf(
-                Color.argb(95, 255, 255, 255),
+                Color.argb(85, 255, 255, 255),
                 Color.argb(0, 255, 255, 255),
-                Color.argb(150, 0, 0, 0)
+                Color.argb(145, 0, 0, 0)
             ),
-            floatArrayOf(0.0f, 0.45f, 1.0f),
+            floatArrayOf(0.0f, 0.46f, 1.0f),
             Shader.TileMode.CLAMP
         )
 
         // Crisp glossy highlight on upper-left curve
         specularPaint.shader = RadialGradient(
             cx - radius * 0.32f, cy - radius * 0.36f, radius * 0.45f,
-            intArrayOf(Color.argb(190, 255, 255, 255), Color.TRANSPARENT),
+            intArrayOf(Color.argb(195, 255, 255, 255), Color.TRANSPARENT),
             floatArrayOf(0.0f, 1.0f),
             Shader.TileMode.CLAMP
         )
 
-        // Subtle reflective edge rim
+        // Subtle silver-champagne reflective rim so the darker orb pops on any wallpaper
         rimPaint.shader = LinearGradient(
             cx - radius, cy - radius, cx + radius, cy + radius,
-            Color.argb(140, 255, 255, 255),
-            Color.argb(90, 255, 255, 255),
+            Color.argb(165, 255, 255, 255),
+            Color.argb(105, 226, 199, 133),
             Shader.TileMode.CLAMP
         )
 
@@ -105,22 +104,22 @@ class Ball3DView(context: Context) : View(context) {
         textShadowPaint.textSize = radius * 0.95f
     }
 
-    fun spin() {
+    fun spin(touchX: Float = 0f, touchY: Float = 0f) {
         if (isSpinning) return
         isSpinning = true
         hasSpun = true
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
 
-        val isBanker = random.nextBoolean() // true = B (Red), false = P (Blue)
+        val isBanker = randomEngine.nextBankerOrPlayer(touchX, touchY) // true = B (Ruby), false = P (Sapphire)
         val startAngle = ((angleDeg % 360f) + 360f) % 360f
         val targetRemainder = if (isBanker) 0f else 180f
         val deltaToTarget = (targetRemainder - startAngle + 360f) % 360f
-        val endAngle = startAngle + (360f * 6) + deltaToTarget
+        val endAngle = startAngle + (360f * 5) + deltaToTarget
 
         spinAnimator?.cancel()
         spinAnimator = ValueAnimator.ofFloat(startAngle, endAngle).apply {
-            duration = 3000L // Exact 3-second spin
-            interpolator = DecelerateInterpolator(2.3f)
+            duration = 2000L // Exact 2-second spin
+            interpolator = DecelerateInterpolator(2.2f)
             addUpdateListener { anim ->
                 angleDeg = anim.animatedValue as Float
                 invalidate()
@@ -152,7 +151,7 @@ class Ball3DView(context: Context) : View(context) {
         val cosA = cos(rad).toFloat()
         val sinA = sin(rad).toFloat()
 
-        // Smooth color transition between Red (cosA = +1) and Blue (cosA = -1)
+        // Smooth color transition between Deep Ruby (cosA = +1) and Deep Sapphire (cosA = -1)
         basePaint.color = if (!hasSpun) {
             colorIdle
         } else {
@@ -201,7 +200,7 @@ class Ball3DView(context: Context) : View(context) {
             canvas.scale(scaleX, 1f)
             val alpha = (min(1f, scaleX * 1.4f) * 255).toInt()
             textPaint.alpha = alpha
-            textShadowPaint.alpha = (alpha * 0.45f).toInt()
+            textShadowPaint.alpha = (alpha * 0.5f).toInt()
             canvas.drawText(label, 2f, 3f, textShadowPaint)
             canvas.drawText(label, 0f, 0f, textPaint)
             canvas.restore()
@@ -212,7 +211,7 @@ class Ball3DView(context: Context) : View(context) {
         canvas.drawCircle(cx - radius * 0.28f, cy - radius * 0.30f, radius * 0.38f, specularPaint)
         canvas.restore()
 
-        // 7. Crisp glass edge rim
+        // 7. Crisp glass-metallic edge rim
         canvas.drawCircle(cx, cy, radius - 1f, rimPaint)
     }
 
