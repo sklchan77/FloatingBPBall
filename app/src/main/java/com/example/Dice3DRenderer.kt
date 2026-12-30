@@ -5,13 +5,14 @@ import android.os.SystemClock
 import kotlin.math.*
 
 /**
- * Adjustable 1-to-3 Luxury 3D Cryptographic Dice Randomizer (+ D20) — Pure 3D Projection Math.
+ * Adjustable 1-to-4 Solid Rounded-Corner 3D Cryptographic Dice (+ D20) — Pure 3D Math.
  *
- * - Powered by EliteRandomEngine (4-engine hybrid CSPRNG with rejection-sampled zero modulo bias).
- * - Tap bottom pill to cycle: 1D (single large 3D die) -> 2D (dual 3D dice + SUM)
- *   -> 3D (triad 3D dice + SUM) -> D20 (regular icosahedron).
- * - Tap dice or SHAKE your phone to tumble all active dice simultaneously with independent
- *   3D axes, bouncing inertia, and mechanical haptic clicks!
+ * - Powered by EliteRandomEngine (4-engine hybrid CSPRNG, rejection-sampled zero modulo bias).
+ * - Solid rounded-corner beveled 3D cubes with dark metallic inner body silhouette,
+ *   quadratic-filleted rounded faces, directional specular shading, champagne-gold chamfered
+ *   edges, recessed 3D concave enamel pips with specular catchlights, and grounded tray shadows!
+ * - Tap bottom 3D pill to cycle: 1D -> 2D -> 3D -> 4D -> D20.
+ * - Tap dice or SHAKE your phone to tumble all active dice simultaneously!
  */
 class Dice3DRenderer(
     private val randomEngine: EliteRandomEngine,
@@ -19,25 +20,26 @@ class Dice3DRenderer(
     private val onLand: () -> Unit
 ) {
 
-    // Mode index: 0 = 1D, 1 = 2D, 2 = 3D, 3 = D20
+    // Mode index: 0 = 1D, 1 = 2D, 2 = 3D, 3 = 4D, 4 = D20
     private var presetIndex = 0
-    private val presetLabels = arrayOf("1D", "2D", "3D", "D20")
+    private val presetLabels = arrayOf("1D", "2D", "3D", "4D", "D20")
 
-    private val dieValues = intArrayOf(6, 5, 4)
+    private val dieValues = intArrayOf(6, 5, 4, 3)
     private var isRolling = false
     private var rollStartMs = 0L
-    private val rollDurationMs = 1200L
+    private val rollDurationMs = 1220L
     private var lastTickStep = -1
 
-    // Independent tumble axis & turns per die (up to 3 dice)
-    private val spinAx = floatArrayOf(0.577f, -0.42f, 0.35f)
-    private val spinAy = floatArrayOf(0.577f, 0.68f, -0.71f)
-    private val spinAz = floatArrayOf(0.577f, 0.60f, 0.61f)
-    private val spinTurns = floatArrayOf(3.0f, 3.3f, 3.6f)
+    // Independent 3D tumble axis & turns for up to 4 dice
+    private val spinAx = floatArrayOf(0.577f, -0.42f, 0.35f, -0.64f)
+    private val spinAy = floatArrayOf(0.577f, 0.68f, -0.71f, 0.48f)
+    private val spinAz = floatArrayOf(0.577f, 0.60f, 0.61f, -0.60f)
+    private val spinTurns = floatArrayOf(3.0f, 3.25f, 3.5f, 3.75f)
 
-    // Independent target & current 3x3 rotation matrices for up to 3 dice
-    private val targetMats = Array(3) { floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f) }
-    private val curMats = Array(3) { floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f) }
+    // Independent target & current 3x3 rotation matrices for up to 4 dice
+    private val targetMats = Array(4) { floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f) }
+    private val curMats = Array(4) { floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f) }
+    private val idleRotY = FloatArray(9)
 
     // Cube geometry (radius = 1)
     private val cubeVerts = arrayOf(
@@ -82,51 +84,52 @@ class Dice3DRenderer(
     private val icoFaceNormals: Array<FloatArray>
     private val icoFaceUps: Array<FloatArray>
 
-    // Reusable work arrays (zero allocations per frame)
+    // Reusable work buffers (zero runtime allocations)
     private val rotVerts = Array(12) { FloatArray(3) }
+    private val projX = FloatArray(4)
+    private val projY = FloatArray(4)
     private val faceDepths = FloatArray(20)
     private val faceOrder = IntArray(20)
     private val tmpMat = FloatArray(9)
     private val spinMat = FloatArray(9)
 
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val trayBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val trayRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(46, 232, 206, 146)
+    }
+    private val dieShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val coreBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val faceFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val faceSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val faceEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
-        color = Color.argb(215, 240, 212, 148)
+        strokeCap = Paint.Cap.ROUND
     }
-    private val pipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.parseColor("#FFFBEB")
-    }
+    private val pipBevelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val pipEnamelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val pipCatchlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
     private val d20TextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FFFBEB")
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
     private val sumTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FDE68A")
+        color = Color.parseColor("#FEF3C7")
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     }
-    private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.argb(210, 10, 15, 28)
-    }
-    private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = Color.argb(185, 232, 206, 146)
-    }
     private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#F3DDA0")
+        color = Color.parseColor("#FFF4D2")
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         letterSpacing = 0.08f
     }
-    private val bezelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val glarePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
     private val polyPath = Path()
+    private val sumPillRect = RectF()
     private val badgeRect = RectF()
     private val badgeHitRect = RectF()
 
@@ -165,7 +168,7 @@ class Dice3DRenderer(
             val d = dx * n[0] + dy * n[1] + dz * n[2]
             normalize3(floatArrayOf(dx - d * n[0], dy - d * n[1], dz - d * n[2]))
         }
-        for (i in 0 until 3) {
+        for (i in 0 until 4) {
             setOrientationForDie(i, dieValues[i], false)
         }
     }
@@ -176,10 +179,11 @@ class Dice3DRenderer(
         0 -> 1
         1 -> 2
         2 -> 3
+        3 -> 4
         else -> 1
     }
 
-    private fun isD20Mode(): Boolean = (presetIndex == 3)
+    private fun isD20Mode(): Boolean = (presetIndex == 4)
 
     fun handleTap(rawX: Float, rawY: Float, localX: Float, localY: Float) {
         if (badgeHitRect.contains(localX, localY)) {
@@ -209,9 +213,9 @@ class Dice3DRenderer(
 
             val a = nextFairInt(360, touchX + 13f + i * 7f, touchY) * (Math.PI / 180.0)
             val b = nextFairInt(360, touchX, touchY + 29f + i * 13f) * (Math.PI / 180.0)
-            var ax = (cos(a) * sin(b)).toFloat()
-            var ay = (sin(a) * sin(b)).toFloat()
-            var az = cos(b).toFloat()
+            val ax = (cos(a) * sin(b)).toFloat()
+            val ay = (sin(a) * sin(b)).toFloat()
+            val az = cos(b).toFloat()
             val l = sqrt(ax * ax + ay * ay + az * az).coerceAtLeast(1e-4f)
             spinAx[i] = ax / l; spinAy[i] = ay / l; spinAz[i] = az / l
             spinTurns[i] = 2.6f + nextFairInt(10, touchX + i * 5f, touchY) * 0.14f
@@ -243,6 +247,13 @@ class Dice3DRenderer(
         val n = if (isD20) icoFaceNormals[idx] else cubeFaceNormals[idx]
         val uHint = if (isD20) icoFaceUps[idx] else cubeFaceUps[idx]
         buildAlignMatrix(n, uHint, targetMats[dieIdx])
+        // Apply a subtle 11-degree resting isometric tilt on cubes so 3D solidity & side bevels are ALWAYS visible!
+        if (!isD20) {
+            buildAxisAngleMatrix(1f, 0f, 0f, 0.20f, spinMat)
+            mulMat3(spinMat, targetMats[dieIdx], tmpMat)
+            buildAxisAngleMatrix(0f, 1f, 0f, -0.22f, spinMat)
+            mulMat3(spinMat, tmpMat, targetMats[dieIdx])
+        }
         System.arraycopy(targetMats[dieIdx], 0, curMats[dieIdx], 0, 9)
     }
 
@@ -294,55 +305,39 @@ class Dice3DRenderer(
         this.cy = cy
         this.radius = radius
 
-        bgPaint.shader = RadialGradient(
-            cx, cy - radius * 0.12f, radius * 1.15f,
+        // Plush dark velvet-obsidian luxury dice tray
+        trayBgPaint.shader = RadialGradient(
+            cx, cy - radius * 0.14f, radius * 1.15f,
             intArrayOf(
-                Color.parseColor("#24192C"),
+                Color.parseColor("#24192E"),
                 Color.parseColor("#110D1B"),
-                Color.parseColor("#06050B")
+                Color.parseColor("#05040A")
             ),
             floatArrayOf(0f, 0.62f, 1f),
             Shader.TileMode.CLAMP
         )
 
-        bezelPaint.strokeWidth = radius * 0.062f
-        bezelPaint.shader = LinearGradient(
-            cx - radius, cy - radius, cx + radius, cy + radius,
-            intArrayOf(
-                Color.parseColor("#FFF6DE"),
-                Color.parseColor("#D4AF5A"),
-                Color.parseColor("#5B4324"),
-                Color.parseColor("#EAD196")
-            ),
-            floatArrayOf(0f, 0.35f, 0.72f, 1f),
-            Shader.TileMode.CLAMP
-        )
-
-        glarePaint.shader = RadialGradient(
-            0f, 0f, radius * 0.56f,
-            intArrayOf(Color.argb(60, 255, 255, 255), Color.TRANSPARENT),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP
-        )
-
-        faceEdgePaint.strokeWidth = radius * 0.024f
-        badgeBorderPaint.strokeWidth = radius * 0.018f
+        trayRingPaint.strokeWidth = (radius * 0.016f).coerceAtLeast(1.0f)
         badgeTextPaint.textSize = radius * 0.145f
-        sumTextPaint.textSize = radius * 0.175f
+        sumTextPaint.textSize = radius * 0.155f
         d20TextPaint.textSize = radius * 0.28f
 
-        val bw = radius * 0.62f
-        val bh = radius * 0.24f
-        val by = cy + radius * 0.70f
+        val sw = radius * 0.72f
+        val sh = radius * 0.22f
+        val sy = cy - radius * 0.70f
+        sumPillRect.set(cx - sw * 0.5f, sy - sh * 0.5f, cx + sw * 0.5f, sy + sh * 0.5f)
+
+        val bw = radius * 0.64f
+        val bh = radius * 0.23f
+        val by = cy + radius * 0.72f
         badgeRect.set(cx - bw * 0.5f, by - bh * 0.5f, cx + bw * 0.5f, by + bh * 0.5f)
-        // Slightly more generous touch target on the bottom pill so switching 1D/2D/3D/D20 is effortless
-        badgeHitRect.set(cx - bw * 0.75f, by - bh * 0.95f, cx + bw * 0.75f, cy + radius * 1.05f)
+        badgeHitRect.set(cx - bw * 0.80f, by - bh * 0.95f, cx + bw * 0.80f, cy + radius * 1.05f)
     }
 
     fun draw(canvas: Canvas, clipPath: Path, tiltX: Float, tiltY: Float) {
         val now = SystemClock.elapsedRealtime()
         val count = activeDieCount()
-        var bounceScale = 1f
+        var bounceLift = 0f
 
         if (isRolling) {
             val t = ((now - rollStartMs).toFloat() / rollDurationMs).coerceIn(0f, 1f)
@@ -354,7 +349,7 @@ class Dice3DRenderer(
                 onLand()
             } else {
                 val ease = 1f - (1f - t).pow(3.0f)
-                bounceScale = 1f + sin(t * Math.PI.toFloat()) * 0.12f
+                bounceLift = sin(t * Math.PI.toFloat())
                 for (i in 0 until count) {
                     val angle = (1f - ease) * spinTurns[i] * (2f * Math.PI.toFloat())
                     buildAxisAngleMatrix(spinAx[i], spinAy[i], spinAz[i], angle, spinMat)
@@ -367,76 +362,86 @@ class Dice3DRenderer(
                 }
             }
         } else {
-            // Subtle idle 3D parallax reacting to phone tilt
+            // Live tactile 3D tilt parallax reacting to phone inclination
             buildAxisAngleMatrix(1f, 0f, 0f, tiltY * 0.26f, spinMat)
+            buildAxisAngleMatrix(0f, 1f, 0f, -tiltX * 0.26f, idleRotY)
             for (i in 0 until count) {
                 mulMat3(spinMat, targetMats[i], tmpMat)
-                val rotY = FloatArray(9)
-                buildAxisAngleMatrix(0f, 1f, 0f, -tiltX * 0.26f, rotY)
-                mulMat3(rotY, tmpMat, curMats[i])
+                mulMat3(idleRotY, tmpMat, curMats[i])
             }
         }
+
+        val bounceScale = 1f + bounceLift * 0.13f
 
         canvas.save()
         canvas.clipPath(clipPath)
-        canvas.drawCircle(cx, cy, radius, bgPaint)
+        canvas.drawCircle(cx, cy, radius, trayBgPaint)
+        canvas.drawCircle(cx, cy, radius * 0.78f, trayRingPaint)
 
         when (presetIndex) {
             0 -> {
-                // Single large luxury 3D die
-                drawCube(canvas, cx, cy - radius * 0.08f, radius * 0.36f * bounceScale, curMats[0], dieValues[0], 0)
+                drawSolidRoundedCube(canvas, cx, cy - radius * 0.08f, radius * 0.355f * bounceScale, curMats[0], dieValues[0], 0, bounceLift)
             }
             1 -> {
-                // Dual side-by-side 3D dice + top total sum
                 val sc = radius * 0.235f * bounceScale
-                drawCube(canvas, cx - radius * 0.36f, cy - radius * 0.04f, sc, curMats[0], dieValues[0], 0)
-                drawCube(canvas, cx + radius * 0.36f, cy - radius * 0.04f, sc, curMats[1], dieValues[1], 1)
-                if (!isRolling) {
-                    val sum = dieValues[0] + dieValues[1]
-                    canvas.drawText("SUM $sum", cx, cy - radius * 0.56f, sumTextPaint)
-                }
+                drawSolidRoundedCube(canvas, cx - radius * 0.36f, cy - radius * 0.03f, sc, curMats[0], dieValues[0], 0, bounceLift)
+                drawSolidRoundedCube(canvas, cx + radius * 0.36f, cy - radius * 0.03f, sc, curMats[1], dieValues[1], 1, bounceLift)
+                if (!isRolling) drawSumPill(canvas, dieValues[0] + dieValues[1])
             }
             2 -> {
-                // Luxury triad 3D dice (1 top, 2 lower — Sic Bo jewel layout!) + top sum
-                val sc = radius * 0.20f * bounceScale
-                drawCube(canvas, cx, cy - radius * 0.34f, sc, curMats[0], dieValues[0], 0)
-                drawCube(canvas, cx - radius * 0.34f, cy + radius * 0.16f, sc, curMats[1], dieValues[1], 1)
-                drawCube(canvas, cx + radius * 0.34f, cy + radius * 0.16f, sc, curMats[2], dieValues[2], 2)
-                if (!isRolling) {
-                    val sum = dieValues[0] + dieValues[1] + dieValues[2]
-                    canvas.drawText("= $sum", cx, cy - radius * 0.72f, sumTextPaint)
-                }
+                val sc = radius * 0.195f * bounceScale
+                drawSolidRoundedCube(canvas, cx, cy - radius * 0.31f, sc, curMats[0], dieValues[0], 0, bounceLift)
+                drawSolidRoundedCube(canvas, cx - radius * 0.34f, cy + radius * 0.18f, sc, curMats[1], dieValues[1], 1, bounceLift)
+                drawSolidRoundedCube(canvas, cx + radius * 0.34f, cy + radius * 0.18f, sc, curMats[2], dieValues[2], 2, bounceLift)
+                if (!isRolling) drawSumPill(canvas, dieValues[0] + dieValues[1] + dieValues[2])
+            }
+            3 -> {
+                val sc = radius * 0.172f * bounceScale
+                drawSolidRoundedCube(canvas, cx - radius * 0.31f, cy - radius * 0.25f, sc, curMats[0], dieValues[0], 0, bounceLift)
+                drawSolidRoundedCube(canvas, cx + radius * 0.31f, cy - radius * 0.25f, sc, curMats[1], dieValues[1], 1, bounceLift)
+                drawSolidRoundedCube(canvas, cx - radius * 0.31f, cy + radius * 0.22f, sc, curMats[2], dieValues[2], 2, bounceLift)
+                drawSolidRoundedCube(canvas, cx + radius * 0.31f, cy + radius * 0.22f, sc, curMats[3], dieValues[3], 3, bounceLift)
+                if (!isRolling) drawSumPill(canvas, dieValues[0] + dieValues[1] + dieValues[2] + dieValues[3])
             }
             else -> {
-                // True 20-sided regular icosahedron
-                drawIcosahedron(canvas, cx, cy - radius * 0.08f, radius * 0.54f * bounceScale, curMats[0], dieValues[0])
+                drawIcosahedron(canvas, cx, cy - radius * 0.08f, radius * 0.54f * bounceScale, curMats[0], dieValues[0], bounceLift)
             }
         }
 
-        // Bottom clickable 1D / 2D / 3D / D20 pill
-        val pr = badgeRect.height() * 0.5f
-        canvas.drawRoundRect(badgeRect, pr, pr, badgeBgPaint)
-        canvas.drawRoundRect(badgeRect, pr, pr, badgeBorderPaint)
+        // Bottom 3D raised selector pill (1D / 2D / 3D / 4D / D20)
+        Orb3DChrome.drawRaisedPill(canvas, badgeRect)
         val bTy = badgeRect.centerY() - (badgeTextPaint.descent() + badgeTextPaint.ascent()) * 0.5f
         canvas.drawText(presetLabels[presetIndex], cx, bTy, badgeTextPaint)
 
-        canvas.save()
-        canvas.translate(cx - radius * 0.24f + tiltX * radius * 0.16f, cy - radius * 0.26f + tiltY * radius * 0.16f)
-        canvas.drawCircle(0f, 0f, radius * 0.56f, glarePaint)
-        canvas.restore()
+        // Recessed dial depth & domed sapphire crystal sheen
+        Orb3DChrome.drawRecessedWellShadow(canvas, cx, cy, radius, 145)
+        Orb3DChrome.drawSapphireDome(canvas, cx, cy, radius, tiltX, tiltY, 0.85f)
         canvas.restore()
 
-        canvas.drawCircle(cx, cy, radius - bezelPaint.strokeWidth * 0.42f, bezelPaint)
+        // 4-layer machined champagne-gold bezel
+        Orb3DChrome.drawMachinedBezel(canvas, cx, cy, radius, MetallicFinish.CHAMPAGNE_GOLD, tiltX, tiltY, 0.068f)
     }
 
-    private fun drawCube(
+    private fun drawSumPill(canvas: Canvas, sum: Int) {
+        Orb3DChrome.drawRaisedPill(
+            canvas, sumPillRect,
+            borderColor = Color.argb(170, 232, 206, 146),
+            fillTop = Color.parseColor("#182236"),
+            fillBottom = Color.parseColor("#070B14")
+        )
+        val sy = sumPillRect.centerY() - (sumTextPaint.descent() + sumTextPaint.ascent()) * 0.5f
+        canvas.drawText("SUM $sum", cx, sy, sumTextPaint)
+    }
+
+    private fun drawSolidRoundedCube(
         canvas: Canvas,
         dieCx: Float,
         dieCy: Float,
         scale: Float,
         mat: FloatArray,
         winVal: Int,
-        dieSlot: Int
+        dieSlot: Int,
+        bounceLift: Float
     ) {
         val camZ = 4.6f
         for (i in 0 until 8) {
@@ -445,6 +450,28 @@ class Dice3DRenderer(
             rotVerts[i][1] = mat[3] * v[0] + mat[4] * v[1] + mat[5] * v[2]
             rotVerts[i][2] = mat[6] * v[0] + mat[7] * v[1] + mat[8] * v[2]
         }
+
+        // 1. Grounded 3D contact shadow cast on the velvet tray beneath the die
+        val shR = scale * (1.58f + bounceLift * 0.28f)
+        val shY = dieCy + scale * (0.42f + bounceLift * 0.36f)
+        val shAlpha = (165f - bounceLift * 55f).toInt().coerceIn(60, 175)
+        dieShadowPaint.shader = RadialGradient(
+            dieCx + scale * 0.14f, shY, shR,
+            intArrayOf(Color.argb(shAlpha, 0, 0, 0), Color.TRANSPARENT),
+            floatArrayOf(0.32f, 1.0f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(dieCx + scale * 0.14f, shY, shR, dieShadowPaint)
+
+        // 2. Solid inner chamfered metallic core (eliminates any hairline corner gaps between rounded faces!)
+        val coreR = scale * 1.18f
+        coreBodyPaint.shader = RadialGradient(
+            dieCx - coreR * 0.25f, dieCy - coreR * 0.25f, coreR * 1.3f,
+            intArrayOf(Color.parseColor("#3E3426"), Color.parseColor("#141118"), Color.parseColor("#050408")),
+            floatArrayOf(0f, 0.65f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(dieCx, dieCy, coreR, coreBodyPaint)
 
         for (f in 0 until 6) {
             val idx = cubeFaces[f]
@@ -462,10 +489,12 @@ class Dice3DRenderer(
             faceOrder[j + 1] = key
         }
 
-        // Distinct subtle jewel hues for multi-dice clarity: Ruby, Deep Sapphire, Royal Emerald
-        val winR = when (dieSlot) { 0 -> 158; 1 -> 18; else -> 14 }
-        val winG = when (dieSlot) { 0 -> 19;  1 -> 62; else -> 108 }
-        val winB = when (dieSlot) { 0 -> 36;  1 -> 132; else -> 82 }
+        // Luxury Jewel Enamel Palette for each of the 4 dice: Ruby, Sapphire, Emerald, Imperial Amethyst
+        val jR = when (dieSlot) { 0 -> 178; 1 -> 24;  2 -> 18;  else -> 122 }
+        val jG = when (dieSlot) { 0 -> 24;  1 -> 74;  2 -> 128; else -> 42  }
+        val jB = when (dieSlot) { 0 -> 44;  1 -> 158; 2 -> 94;  else -> 168 }
+
+        faceEdgePaint.strokeWidth = (scale * 0.068f).coerceAtLeast(1.1f)
 
         for (k in 0 until 6) {
             val f = faceOrder[k]
@@ -475,36 +504,84 @@ class Dice3DRenderer(
 
             val nx = mat[0] * n[0] + mat[1] * n[1] + mat[2] * n[2]
             val ny = mat[3] * n[0] + mat[4] * n[1] + mat[5] * n[2]
-            val light = 0.36f + 0.64f * (nx * -0.35f + ny * 0.45f + nz * 0.82f).coerceIn(0f, 1f)
+            val light = 0.34f + 0.68f * (nx * -0.34f + ny * 0.44f + nz * 0.83f).coerceIn(0f, 1f)
 
             val idx = cubeFaces[f]
-            polyPath.reset()
+            var avgX = 0f; var avgY = 0f
             for (vi in 0 until 4) {
                 val rv = rotVerts[idx[vi]]
                 val persp = camZ / (camZ - rv[2])
-                val sx = dieCx + rv[0] * persp * scale
-                val sy = dieCy - rv[1] * persp * scale
-                if (vi == 0) polyPath.moveTo(sx, sy) else polyPath.lineTo(sx, sy)
+                projX[vi] = dieCx + rv[0] * persp * scale
+                projY[vi] = dieCy - rv[1] * persp * scale
+                avgX += projX[vi]; avgY += projY[vi]
             }
-            polyPath.close()
+            avgX *= 0.25f; avgY *= 0.25f
+
+            // Build smooth rounded-corner 3D face path (fillet ratio 0.22 for authentic rounded casino corners!)
+            buildRoundedQuadPath(polyPath, projX, projY, 0.22f)
 
             val isWin = (f + 1 == winVal && !isRolling)
-            val bR = if (isWin) winR else 36
-            val bG = if (isWin) winG else 43
-            val bB = if (isWin) winB else 58
-            faceFillPaint.color = Color.rgb(
-                (bR * light).toInt().coerceIn(0, 255),
-                (bG * light).toInt().coerceIn(0, 255),
-                (bB * light).toInt().coerceIn(0, 255)
+            val bR = if (isWin) jR else (jR * 0.38f + 22f).toInt()
+            val bG = if (isWin) jG else (jG * 0.38f + 24f).toInt()
+            val bB = if (isWin) jB else (jB * 0.38f + 32f).toInt()
+
+            // Rich directional 3D enamel gradient across each solid rounded face
+            val hiCol = Color.rgb(
+                (bR * light * 1.24f + 18f).toInt().coerceIn(0, 255),
+                (bG * light * 1.24f + 16f).toInt().coerceIn(0, 255),
+                (bB * light * 1.24f + 16f).toInt().coerceIn(0, 255)
+            )
+            val loCol = Color.rgb(
+                (bR * light * 0.64f).toInt().coerceIn(0, 255),
+                (bG * light * 0.64f).toInt().coerceIn(0, 255),
+                (bB * light * 0.64f).toInt().coerceIn(0, 255)
+            )
+            faceFillPaint.shader = LinearGradient(
+                avgX - scale * 0.9f, avgY - scale * 0.9f,
+                avgX + scale * 0.9f, avgY + scale * 0.9f,
+                hiCol, loCol, Shader.TileMode.CLAMP
             )
             canvas.drawPath(polyPath, faceFillPaint)
+
+            // Glossy curved lacquer sheen on upper-left face corner
+            faceSheenPaint.shader = RadialGradient(
+                avgX - scale * 0.35f, avgY - scale * 0.38f, scale * 0.95f,
+                intArrayOf(Color.argb((68f * nz).toInt(), 255, 255, 255), Color.TRANSPARENT),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(polyPath, faceSheenPaint)
+
+            // Chamfered champagne-gold rounded edge highlight
+            faceEdgePaint.shader = LinearGradient(
+                avgX - scale, avgY - scale, avgX + scale, avgY + scale,
+                Color.argb((235f * light).toInt().coerceIn(90, 245), 255, 244, 210),
+                Color.argb((145f * light).toInt().coerceIn(50, 175), 184, 146, 74),
+                Shader.TileMode.CLAMP
+            )
             canvas.drawPath(polyPath, faceEdgePaint)
 
-            drawCubePips(canvas, dieCx, dieCy, scale, camZ, mat, f + 1, cubeFaceNormals[f], cubeFaceUps[f], nz)
+            // Recessed 3D concave enamel pips
+            drawCarvedCubePips(canvas, dieCx, dieCy, scale, camZ, mat, f + 1, cubeFaceNormals[f], cubeFaceUps[f], nz)
         }
     }
 
-    private fun drawCubePips(
+    private fun buildRoundedQuadPath(path: Path, xs: FloatArray, ys: FloatArray, fillet: Float) {
+        path.reset()
+        for (i in 0 until 4) {
+            val prev = (i + 3) and 3
+            val next = (i + 1) and 3
+            val ax = xs[i] + (xs[prev] - xs[i]) * fillet
+            val ay = ys[i] + (ys[prev] - ys[i]) * fillet
+            val bx = xs[i] + (xs[next] - xs[i]) * fillet
+            val by = ys[i] + (ys[next] - ys[i]) * fillet
+            if (i == 0) path.moveTo(ax, ay) else path.lineTo(ax, ay)
+            path.quadTo(xs[i], ys[i], bx, by)
+        }
+        path.close()
+    }
+
+    private fun drawCarvedCubePips(
         canvas: Canvas,
         dieCx: Float,
         dieCy: Float,
@@ -518,7 +595,7 @@ class Dice3DRenderer(
     ) {
         val rAxis = normalize3(cross3(uHint, n))
         val uAxis = normalize3(cross3(n, rAxis))
-        val d = 0.46f
+        val d = 0.45f
         val pips: Array<FloatArray> = when (value) {
             1 -> arrayOf(floatArrayOf(0f, 0f))
             2 -> arrayOf(floatArrayOf(-d, d), floatArrayOf(d, -d))
@@ -531,7 +608,11 @@ class Dice3DRenderer(
                 floatArrayOf(-d, -d), floatArrayOf(d, -d)
             )
         }
-        pipPaint.alpha = (nzVis.pow(0.5f) * 255f).toInt().coerceIn(60, 255)
+
+        val alpha = (nzVis.pow(0.55f) * 255f).toInt().coerceIn(70, 255)
+        val isAce = (value == 1)
+        val basePipR = if (isAce) scale * 0.21f else scale * 0.145f
+
         for (p in pips) {
             val px3 = n[0] + rAxis[0] * p[0] + uAxis[0] * p[1]
             val py3 = n[1] + rAxis[1] * p[0] + uAxis[1] * p[1]
@@ -542,7 +623,36 @@ class Dice3DRenderer(
             val persp = camZ / (camZ - rz)
             val sx = dieCx + rx * persp * scale
             val sy = dieCy - ry * persp * scale
-            canvas.drawCircle(sx, sy, scale * 0.148f * persp, pipPaint)
+            val pr = basePipR * persp
+
+            // 1. Dark recessed dimple bevel rim
+            pipBevelPaint.color = Color.argb((alpha * 0.72f).toInt(), 12, 8, 6)
+            canvas.drawCircle(sx - pr * 0.08f, sy - pr * 0.08f, pr * 1.12f, pipBevelPaint)
+
+            // 2. Concave shaded ivory-pearl (or burnished gold for Ace '1') enamel cup
+            pipEnamelPaint.shader = RadialGradient(
+                sx + pr * 0.25f, sy + pr * 0.28f, pr * 1.25f,
+                if (isAce) {
+                    intArrayOf(
+                        Color.argb(alpha, 255, 248, 200),
+                        Color.argb(alpha, 245, 198, 72),
+                        Color.argb(alpha, 168, 114, 22)
+                    )
+                } else {
+                    intArrayOf(
+                        Color.argb(alpha, 255, 254, 248),
+                        Color.argb(alpha, 236, 228, 210),
+                        Color.argb(alpha, 165, 152, 132)
+                    )
+                },
+                floatArrayOf(0f, 0.58f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(sx, sy, pr, pipEnamelPaint)
+
+            // 3. Tiny crisp catchlight specular dot on concave lower-right inner lip
+            pipCatchlightPaint.color = Color.argb((alpha * 0.85f).toInt(), 255, 255, 255)
+            canvas.drawCircle(sx + pr * 0.26f, sy + pr * 0.26f, pr * 0.24f, pipCatchlightPaint)
         }
     }
 
@@ -552,7 +662,8 @@ class Dice3DRenderer(
         dieCy: Float,
         scale: Float,
         mat: FloatArray,
-        winVal: Int
+        winVal: Int,
+        bounceLift: Float
     ) {
         val camZ = 4.5f
         for (i in 0 until 12) {
@@ -561,6 +672,16 @@ class Dice3DRenderer(
             rotVerts[i][1] = mat[3] * v[0] + mat[4] * v[1] + mat[5] * v[2]
             rotVerts[i][2] = mat[6] * v[0] + mat[7] * v[1] + mat[8] * v[2]
         }
+
+        // Grounded shadow beneath D20
+        val shR = scale * (1.12f + bounceLift * 0.20f)
+        dieShadowPaint.shader = RadialGradient(
+            dieCx + scale * 0.08f, dieCy + scale * (0.28f + bounceLift * 0.25f), shR,
+            intArrayOf(Color.argb((155f - bounceLift * 45f).toInt(), 0, 0, 0), Color.TRANSPARENT),
+            floatArrayOf(0.35f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(dieCx + scale * 0.08f, dieCy + scale * (0.28f + bounceLift * 0.25f), shR, dieShadowPaint)
 
         for (f in 0 until 20) {
             val idx = icoFaces[f]
@@ -578,6 +699,10 @@ class Dice3DRenderer(
             faceOrder[j + 1] = key
         }
 
+        faceEdgePaint.strokeWidth = (scale * 0.036f).coerceAtLeast(1.0f)
+        faceEdgePaint.shader = null
+        faceEdgePaint.color = Color.argb(220, 240, 212, 148)
+
         for (k in 0 until 20) {
             val f = faceOrder[k]
             val n = icoFaceNormals[f]
@@ -586,7 +711,7 @@ class Dice3DRenderer(
 
             val nx = mat[0] * n[0] + mat[1] * n[1] + mat[2] * n[2]
             val ny = mat[3] * n[0] + mat[4] * n[1] + mat[5] * n[2]
-            val light = 0.30f + 0.70f * (nx * -0.35f + ny * 0.45f + nz * 0.82f).coerceIn(0f, 1f)
+            val light = 0.30f + 0.72f * (nx * -0.35f + ny * 0.45f + nz * 0.82f).coerceIn(0f, 1f)
 
             val idx = icoFaces[f]
             polyPath.reset()
@@ -603,9 +728,10 @@ class Dice3DRenderer(
             avgX /= 3f; avgY /= 3f
 
             val isWin = (f + 1 == winVal && !isRolling)
-            val bR = if (isWin) 158 else 22
-            val bG = if (isWin) 20 else 58
-            val bB = if (isWin) 42 else 118
+            val bR = if (isWin) 172 else 22
+            val bG = if (isWin) 22 else 62
+            val bB = if (isWin) 46 else 128
+            faceFillPaint.shader = null
             faceFillPaint.color = Color.rgb(
                 (bR * light).toInt().coerceIn(0, 255),
                 (bG * light).toInt().coerceIn(0, 255),

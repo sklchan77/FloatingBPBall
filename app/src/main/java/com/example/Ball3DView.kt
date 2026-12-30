@@ -111,6 +111,7 @@ class Ball3DView(
     private var morphGlowAlpha = 0
     private var morphAnimator: ValueAnimator? = null
     private var modeLabelStartMs = 0L
+    private var transientBadgeText: String? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val tickerRunnable = object : Runnable {
@@ -238,6 +239,14 @@ class Ball3DView(
         if (paused) mainHandler.removeCallbacks(tickerRunnable) else restartTicker()
     }
 
+    /** Displays a crisp fading pill (e.g., live 175% during pinch-to-zoom). */
+    fun showTransientBadge(text: String) {
+        transientBadgeText = text
+        modeLabelStartMs = SystemClock.elapsedRealtime()
+        restartTicker()
+        invalidate()
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         cx = w / 2f; cy = h / 2f; radius = min(w, h) * 0.36f
@@ -248,8 +257,12 @@ class Ball3DView(
         specularPaint.shader = RadialGradient(0f, 0f, radius * 0.44f, intArrayOf(Color.argb(195, 255, 255, 255), Color.TRANSPARENT), floatArrayOf(0.0f, 1.0f), Shader.TileMode.CLAMP)
         rimPaint.shader = LinearGradient(cx - radius, cy - radius, cx + radius, cy + radius, Color.argb(165, 255, 255, 255), Color.argb(105, 226, 199, 133), Shader.TileMode.CLAMP)
 
+        rimPaint.strokeWidth = (radius * 0.044f).coerceAtLeast(1.8f)
+        meridianPaint.strokeWidth = (radius * 0.026f).coerceAtLeast(1.2f)
+        morphRingPaint.strokeWidth = (radius * 0.048f).coerceAtLeast(2.0f)
+        pillBorderPaint.strokeWidth = (radius * 0.022f).coerceAtLeast(1.0f)
         textPaint.textSize = radius * 0.92f; textShadowPaint.textSize = radius * 0.92f
-        historyRingPaint.strokeWidth = radius * 0.025f; pillTextPaint.textSize = radius * 0.21f
+        historyRingPaint.strokeWidth = (radius * 0.025f).coerceAtLeast(1.0f); pillTextPaint.textSize = radius * 0.21f
 
         globeRenderer.updateMetrics(cx, cy, radius)
         clockRenderer.updateMetrics(cx, cy, radius)
@@ -306,6 +319,7 @@ class Ball3DView(
         mainHandler.removeCallbacks(tickerRunnable)
 
         currentMode = mode
+        transientBadgeText = null
         modeLabelStartMs = SystemClock.elapsedRealtime()
         sensorController.configureForMode(mode)
         onEnterMode(mode)
@@ -412,7 +426,7 @@ class Ball3DView(
 
         canvas.save()
         if (morphScale != 1f) canvas.scale(morphScale, morphScale, cx, cy)
-        canvas.drawCircle(cx, cy + radius * 0.12f, radius * 1.12f, shadowPaint)
+        Orb3DChrome.drawGroundedShadow(canvas, cx, cy, radius)
 
         when (currentMode) {
             OrbMode.GLOBE -> globeRenderer.draw(canvas, clipPath, tx, ty)
@@ -430,7 +444,7 @@ class Ball3DView(
             OrbMode.ORRERY -> orreryRenderer.draw(canvas, clipPath, tx, ty)
             OrbMode.HOURGLASS -> hourglassRenderer.draw(canvas, clipPath, sensorController.rawGy, tx, ty)
             OrbMode.EMF -> emfRenderer.draw(canvas, clipPath, sensorController.hasMagnetSensor, sensorController.magneticUt, tx, ty)
-            OrbMode.MARBLE -> marbleRenderer.draw(canvas, clipPath, sensorController.rawGx, sensorController.rawGy)
+            OrbMode.MARBLE -> marbleRenderer.draw(canvas, clipPath, sensorController.rawGx, sensorController.rawGy, tx, ty)
             OrbMode.METRONOME -> metronomeRenderer.draw(canvas, clipPath, tx, ty)
             OrbMode.SOLARDIAL -> solarDialRenderer.draw(canvas, clipPath, tx, ty)
             OrbMode.LUX -> luxRenderer.draw(canvas, clipPath, sensorController.hasLightSensor, sensorController.ambientLux, tx, ty)
@@ -448,10 +462,10 @@ class Ball3DView(
     private fun drawModeSwitchPill(canvas: Canvas) {
         if (modeLabelStartMs <= 0L) return
         val age = SystemClock.elapsedRealtime() - modeLabelStartMs
-        if (age >= 1250L) { modeLabelStartMs = 0L; return }
+        if (age >= 1250L) { modeLabelStartMs = 0L; transientBadgeText = null; return }
         val alphaFrac = (if (age < 850L) 1f else 1f - (age - 850f) / 400f).coerceIn(0f, 1f)
 
-        val label = currentMode.shortLabel
+        val label = transientBadgeText ?: currentMode.shortLabel
         val textW = pillTextPaint.measureText(label)
         val pw = (textW + radius * 0.34f).coerceAtMost(radius * 1.65f)
         val ph = radius * 0.36f
@@ -462,8 +476,7 @@ class Ball3DView(
         pillBorderPaint.alpha = (195 * alphaFrac).toInt()
         pillTextPaint.alpha = (255 * alphaFrac).toInt()
 
-        canvas.drawRoundRect(pillRect, ph * 0.5f, ph * 0.5f, pillBgPaint)
-        canvas.drawRoundRect(pillRect, ph * 0.5f, ph * 0.5f, pillBorderPaint)
+        Orb3DChrome.drawRaisedPill(canvas, pillRect, Color.argb((195 * alphaFrac).toInt(), 232, 206, 146))
         val ty = pillRect.centerY() - (pillTextPaint.descent() + pillTextPaint.ascent()) * 0.5f
         canvas.drawText(label, cx, ty, pillTextPaint)
     }
@@ -518,10 +531,9 @@ class Ball3DView(
         }
 
         canvas.drawCircle(cx, cy, radius, shadingPaint)
-        canvas.save(); canvas.translate(cx - radius * 0.28f + tiltX * radius * 0.16f, cy - radius * 0.30f + tiltY * radius * 0.16f)
-        canvas.drawCircle(0f, 0f, radius * 0.42f, specularPaint)
-        canvas.restore(); canvas.restore()
-        canvas.drawCircle(cx, cy, radius - 1f, rimPaint)
+        Orb3DChrome.drawSapphireDome(canvas, cx, cy, radius, tiltX, tiltY, 1.05f)
+        canvas.restore()
+        Orb3DChrome.drawMachinedBezel(canvas, cx, cy, radius, MetallicFinish.OBSIDIAN_GLASS, tiltX, tiltY, 0.056f)
     }
 
     private fun blendColor(c1: Int, c2: Int, ratio: Float): Int {

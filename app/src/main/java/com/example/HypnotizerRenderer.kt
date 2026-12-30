@@ -15,7 +15,7 @@ import kotlin.math.*
 class HypnotizerRenderer {
 
     companion object {
-        private const val LUT_SIZE = 128
+        private const val LUT_SIZE = 148
     }
 
     private var styleIndex = 0 // 0 = TORUS, 1 = VORTEX, 2 = SPIRAL
@@ -169,15 +169,11 @@ class HypnotizerRenderer {
             else -> drawKineticSpiral(canvas, tSec)
         }
 
-        // Spherical glass depth + gyroscope specular highlight
-        canvas.drawCircle(cx, cy, radius, vignettePaint)
-        canvas.save()
-        canvas.translate(cx - radius * 0.24f + tiltX * radius * 0.16f, cy - radius * 0.26f + tiltY * radius * 0.16f)
-        canvas.drawCircle(0f, 0f, radius * 0.54f, glarePaint)
-        canvas.restore()
+        Orb3DChrome.drawRecessedWellShadow(canvas, cx, cy, radius, 160)
+        Orb3DChrome.drawSapphireDome(canvas, cx, cy, radius, tiltX, tiltY, 0.92f)
         canvas.restore()
 
-        canvas.drawCircle(cx, cy, radius - bezelPaint.strokeWidth * 0.42f, bezelPaint)
+        Orb3DChrome.drawMachinedBezel(canvas, cx, cy, radius, MetallicFinish.AMETHYST_GOLD, tiltX, tiltY, 0.064f)
     }
 
     /** Style 0: Real-time 3D Refracting Torus Checkerboard Sphere (Liquid Pearl-Gold & Amethyst Obsidian) */

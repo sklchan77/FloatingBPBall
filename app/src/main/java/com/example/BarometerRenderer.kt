@@ -69,9 +69,9 @@ class BarometerRenderer {
             canvas.drawText("BARO", cx, cy + radius * 0.35f, subTextPaint)
         }
 
-        canvas.save(); canvas.translate(cx - radius * 0.24f + tiltX * radius * 0.16f, cy - radius * 0.26f + tiltY * radius * 0.16f)
-        canvas.drawCircle(0f, 0f, radius * 0.54f, glarePaint)
-        canvas.restore(); canvas.restore()
-        canvas.drawCircle(cx, cy, radius - bezelPaint.strokeWidth * 0.42f, bezelPaint)
+        Orb3DChrome.drawRecessedWellShadow(canvas, cx, cy, radius, 150)
+        Orb3DChrome.drawSapphireDome(canvas, cx, cy, radius, tiltX, tiltY, 0.92f)
+        canvas.restore()
+        Orb3DChrome.drawMachinedBezel(canvas, cx, cy, radius, MetallicFinish.TITANIUM, tiltX, tiltY, 0.070f)
     }
 }

@@ -69,8 +69,9 @@ class LuxMeterRenderer {
             canvas.drawText("NO", cx, cy - radius * 0.04f, valTextPaint)
             canvas.drawText("SENSOR", cx, cy + radius * 0.25f, subTextPaint)
         }
+        Orb3DChrome.drawRecessedWellShadow(canvas, cx, cy, radius, 115)
+        Orb3DChrome.drawSapphireDome(canvas, cx, cy, radius, tiltX, tiltY, 0.85f)
         canvas.restore()
-        bezelPaint.color = Color.argb(175, 255, 255, 255)
-        canvas.drawCircle(cx, cy, radius - bezelPaint.strokeWidth * 0.44f, bezelPaint)
+        Orb3DChrome.drawMachinedBezel(canvas, cx, cy, radius, MetallicFinish.TITANIUM, tiltX, tiltY, 0.064f)
     }
 }

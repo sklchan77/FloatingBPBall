@@ -122,6 +122,7 @@ class ZenOrbRenderer(private val onPhaseTick: () -> Unit) {
             Shader.TileMode.CLAMP
         )
 
+        rimPaint.strokeWidth = (radius * 0.030f).coerceAtLeast(1.4f)
         rimPaint.shader = LinearGradient(
             cx - radius, cy - radius, cx + radius, cy + radius,
             Color.argb(150, 165, 243, 252),
@@ -197,13 +198,8 @@ class ZenOrbRenderer(private val onPhaseTick: () -> Unit) {
         val subY = cy + radius * 0.26f
         canvas.drawText(subText, cx, subY, subTextPaint)
 
-        canvas.save()
-        canvas.translate(
-            cx - radius * 0.25f + tiltX * radius * 0.16f,
-            cy - radius * 0.28f + tiltY * radius * 0.16f
-        )
-        canvas.drawCircle(0f, 0f, radius * 0.44f, specularPaint)
-        canvas.restore()
+        Orb3DChrome.drawRecessedWellShadow(canvas, cx, cy, radius, 115)
+        Orb3DChrome.drawSapphireDome(canvas, cx, cy, radius, tiltX, tiltY, 0.88f)
         canvas.restore()
 
         canvas.drawCircle(cx, cy, rNow - 1f, rimPaint)

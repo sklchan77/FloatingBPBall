@@ -75,7 +75,7 @@ class MarbleToyRenderer(
         rimPaint.strokeWidth = radius * 0.018f
     }
 
-    fun draw(canvas: Canvas, clipPath: Path, rawGx: Float, rawGy: Float) {
+    fun draw(canvas: Canvas, clipPath: Path, rawGx: Float, rawGy: Float, tiltX: Float, tiltY: Float) {
         val now = SystemClock.elapsedRealtime()
         val dt = if (lastFrameMs == 0L) 0.025f else ((now - lastFrameMs) / 1000f).coerceIn(0.005f, 0.06f)
         lastFrameMs = now
@@ -134,8 +134,10 @@ class MarbleToyRenderer(
         canvas.drawCircle(mx, my, rDraw, marblePaint)
         canvas.drawCircle(mx, my, rDraw - 0.5f, rimPaint)
         canvas.drawCircle(mx - rDraw * 0.30f, my - rDraw * 0.32f, rDraw * 0.22f, specPaint)
+        Orb3DChrome.drawRecessedWellShadow(canvas, cx, cy, radius, 155)
+        Orb3DChrome.drawSapphireDome(canvas, cx, cy, radius, tiltX, tiltY, 0.72f)
         canvas.restore()
 
-        canvas.drawCircle(cx, cy, radius - bezelPaint.strokeWidth * 0.42f, bezelPaint)
+        Orb3DChrome.drawMachinedBezel(canvas, cx, cy, radius, MetallicFinish.ROSE_GOLD, tiltX, tiltY, 0.072f)
     }
 }

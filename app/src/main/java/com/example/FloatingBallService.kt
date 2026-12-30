@@ -19,9 +19,12 @@ import android.view.GestureDetector
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 class FloatingBallService : Service() {
 
@@ -29,6 +32,10 @@ class FloatingBallService : Service() {
         private const val PREFS_NAME = "bob_orb_prefs"
         private const val KEY_POS_X = "pos_x"
         private const val KEY_POS_Y = "pos_y"
+        private const val KEY_SCALE = "orb_scale"
+        private const val BASE_SIZE_DP = 96f
+        private const val MIN_SCALE = 0.50f
+        private const val MAX_SCALE = 4.00f
         private const val AUTO_DIM_DELAY_MS = 15000L
         private const val DIM_ALPHA = 0.70f
     }
@@ -40,6 +47,7 @@ class FloatingBallService : Service() {
     private var selectorView: ModeSelectorRingView? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var currentScale: Float = 1.0f
     private var sizePx: Int = 0
 
     private val autoDimRunnable = Runnable {
@@ -56,8 +64,9 @@ class FloatingBallService : Service() {
         prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
-        val density = resources.displayMetrics.density
-        sizePx = (96 * density).toInt()
+        // Restore saved scale (50%..400%) & exact saved (x, y) position across restarts
+        currentScale = prefs.getFloat(KEY_SCALE, 1.0f).coerceIn(MIN_SCALE, MAX_SCALE)
+        sizePx = computeSizePx(currentScale)
 
         // Always start directly on 3D Earth (Bob) every time the app opens
         ballView = Ball3DView(
@@ -66,6 +75,7 @@ class FloatingBallService : Service() {
             onUserActivity = { wakeOrbAndScheduleDim() }
         )
 
+        val density = resources.displayMetrics.density
         val (screenW, screenH) = getScreenSize()
         val defaultX = (8 * density).toInt()
         val defaultY = (screenH * 0.28f).toInt()
@@ -92,6 +102,29 @@ class FloatingBallService : Service() {
         var initialTouchY = 0f
         var isDragging = false
         var longPressHandled = false
+        var isPinching = false
+
+        // Direct two-finger pinch-to-zoom anywhere on Bob (50%..400%)
+        val scaleDetector = ScaleGestureDetector(
+            this,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                    isPinching = true
+                    isDragging = false
+                    return true
+                }
+
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val nextScale = (currentScale * detector.scaleFactor).coerceIn(MIN_SCALE, MAX_SCALE)
+                    applyScale(nextScale, persist = false, showBadge = true)
+                    return true
+                }
+
+                override fun onScaleEnd(detector: ScaleGestureDetector) {
+                    saveState(params.x, params.y, currentScale)
+                }
+            }
+        )
 
         val gestureDetector = GestureDetector(
             this,
@@ -99,14 +132,14 @@ class FloatingBallService : Service() {
                 override fun onDown(e: MotionEvent): Boolean = true
 
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                    if (!isDragging && !longPressHandled && selectorView == null) {
+                    if (!isDragging && !longPressHandled && !isPinching && selectorView == null) {
                         ballView.onSingleTap(e.rawX, e.rawY, e.x, e.y)
                     }
                     return true
                 }
 
                 override fun onLongPress(e: MotionEvent) {
-                    if (!isDragging && selectorView == null) {
+                    if (!isDragging && !isPinching && selectorView == null) {
                         longPressHandled = true
                         ballView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                         openModeSelectorRing()
@@ -114,7 +147,7 @@ class FloatingBallService : Service() {
                 }
 
                 override fun onDoubleTap(e: MotionEvent): Boolean {
-                    if (selectorView == null) {
+                    if (!isPinching && selectorView == null) {
                         stopSelf()
                     }
                     return true
@@ -125,9 +158,12 @@ class FloatingBallService : Service() {
         }
 
         ballView.setOnTouchListener { _, event ->
-            gestureDetector.onTouchEvent(event)
+            scaleDetector.onTouchEvent(event)
+            if (!isPinching) {
+                gestureDetector.onTouchEvent(event)
+            }
 
-            when (event.action) {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     wakeOrbAndScheduleDim()
                     initialX = params.x
@@ -136,9 +172,14 @@ class FloatingBallService : Service() {
                     initialTouchY = event.rawY
                     isDragging = false
                     longPressHandled = false
+                    isPinching = false
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    isPinching = true
+                    isDragging = false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!longPressHandled && selectorView == null) {
+                    if (!longPressHandled && !isPinching && event.pointerCount == 1 && selectorView == null) {
                         val dx = (event.rawX - initialTouchX).toInt()
                         val dy = (event.rawY - initialTouchY).toInt()
                         if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
@@ -151,9 +192,11 @@ class FloatingBallService : Service() {
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (isDragging) {
-                        savePosition(params.x, params.y)
+                    if (isDragging || isPinching) {
+                        saveState(params.x, params.y, currentScale)
                     }
+                    isDragging = false
+                    isPinching = false
                     longPressHandled = false
                     wakeOrbAndScheduleDim()
                 }
@@ -163,6 +206,44 @@ class FloatingBallService : Service() {
 
         windowManager.addView(ballView, params)
         wakeOrbAndScheduleDim()
+    }
+
+    private fun computeSizePx(scale: Float): Int {
+        val density = resources.displayMetrics.density
+        val desired = (BASE_SIZE_DP * density * scale).roundToInt()
+        val (sw, sh) = getScreenSize()
+        val maxAllowed = min(sw, sh).coerceAtLeast((BASE_SIZE_DP * density).roundToInt())
+        return desired.coerceIn((BASE_SIZE_DP * density * MIN_SCALE).roundToInt(), maxAllowed)
+    }
+
+    /**
+     * Smoothly resizes Bob around its current visual center, clamping cleanly within display bounds
+     * and persisting both scale and updated (x, y) coordinates.
+     */
+    private fun applyScale(newScale: Float, persist: Boolean, showBadge: Boolean) {
+        val clamped = newScale.coerceIn(MIN_SCALE, MAX_SCALE)
+        val newSizePx = computeSizePx(clamped)
+        currentScale = clamped
+
+        if (newSizePx != sizePx && ballView.isAttachedToWindow) {
+            val centerX = params.x + sizePx * 0.5f
+            val centerY = params.y + sizePx * 0.5f
+            sizePx = newSizePx
+
+            val (sw, sh) = getScreenSize()
+            params.width = sizePx
+            params.height = sizePx
+            params.x = (centerX - sizePx * 0.5f).roundToInt().coerceIn(0, (sw - sizePx).coerceAtLeast(0))
+            params.y = (centerY - sizePx * 0.5f).roundToInt().coerceIn(0, (sh - sizePx).coerceAtLeast(0))
+            windowManager.updateViewLayout(ballView, params)
+        }
+
+        if (showBadge) {
+            ballView.showTransientBadge("${(currentScale * 100f).roundToInt()}%")
+        }
+        if (persist) {
+            saveState(params.x, params.y, currentScale)
+        }
     }
 
     private fun openModeSelectorRing() {
@@ -176,12 +257,16 @@ class FloatingBallService : Service() {
         val ring = ModeSelectorRingView(
             context = this,
             currentMode = ballView.currentMode,
+            initialScale = currentScale,
             anchorCenterX = anchorCx,
             anchorCenterY = anchorCy,
             onSelectMode = { chosen ->
                 dismissModeSelectorRing()
                 ballView.setMode(chosen)
                 wakeOrbAndScheduleDim()
+            },
+            onScaleChanged = { newScale ->
+                applyScale(newScale, persist = true, showBadge = false)
             },
             onExitApp = {
                 dismissModeSelectorRing()
@@ -235,8 +320,12 @@ class FloatingBallService : Service() {
         }
     }
 
-    private fun savePosition(x: Int, y: Int) {
-        prefs.edit().putInt(KEY_POS_X, x).putInt(KEY_POS_Y, y).apply()
+    private fun saveState(x: Int, y: Int, scale: Float) {
+        prefs.edit()
+            .putInt(KEY_POS_X, x)
+            .putInt(KEY_POS_Y, y)
+            .putFloat(KEY_SCALE, scale)
+            .apply()
     }
 
     private fun wakeOrbAndScheduleDim() {
@@ -262,7 +351,7 @@ class FloatingBallService : Service() {
 
         val notification = Notification.Builder(this, channelId)
             .setContentTitle("Bob Active")
-            .setContentText("Tap: action • Hold: mode ring • 2× tap: exit")
+            .setContentText("Tap: action • Hold: modes & size • Pinch: zoom • 2× tap: exit")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .build()
 

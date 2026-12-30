@@ -16,7 +16,7 @@ import kotlin.math.*
 class Moon3DRenderer(private val context: Context) {
 
     companion object {
-        private const val BUFFER_SIZE = 160
+        private const val BUFFER_SIZE = 192
         private const val SHOWCASE_DURATION_MS = 3200L
     }
 
@@ -80,6 +80,7 @@ class Moon3DRenderer(private val context: Context) {
             Shader.TileMode.CLAMP
         )
 
+        rimPaint.strokeWidth = (radius * 0.024f).coerceAtLeast(1.4f)
         rimPaint.shader = LinearGradient(
             cx - radius, cy - radius, cx + radius, cy + radius,
             Color.argb(120, 226, 238, 255),

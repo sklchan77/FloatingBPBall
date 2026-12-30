@@ -18,7 +18,7 @@ import kotlin.math.*
 class BlackHoleRenderer {
 
     companion object {
-        private const val LUT_SIZE = 128
+        private const val LUT_SIZE = 148
         private const val R_BH = 0.34f
     }
 
@@ -377,8 +377,13 @@ class BlackHoleRenderer {
         canvas.restore()
         canvas.restore()
 
-        // 3. Brushed cosmic metallic rim
-        canvas.drawCircle(cx, cy, radius - bezelPaint.strokeWidth * 0.42f, bezelPaint)
+        // 3. Machined 3D cosmic metallic bezel
+        val finish = when (paletteIdx) {
+            0 -> MetallicFinish.CHAMPAGNE_GOLD
+            1 -> MetallicFinish.TITANIUM
+            else -> MetallicFinish.AMETHYST_GOLD
+        }
+        Orb3DChrome.drawMachinedBezel(canvas, cx, cy, radius, finish, tiltX, tiltY, 0.056f)
     }
 
     fun cleanup() {

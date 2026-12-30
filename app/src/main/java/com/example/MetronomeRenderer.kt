@@ -114,9 +114,9 @@ class MetronomeRenderer(private val onBeat: (isAccent: Boolean) -> Unit) {
             pulseRingPaint.alpha = (pulseFlash * 170f).toInt()
             canvas.drawCircle(cx, cy, radius * 0.94f, pulseRingPaint)
         }
-        canvas.save(); canvas.translate(cx - radius * 0.24f + tiltX * radius * 0.16f, cy - radius * 0.26f + tiltY * radius * 0.16f)
-        canvas.drawCircle(0f, 0f, radius * 0.56f, glarePaint)
-        canvas.restore(); canvas.restore()
-        canvas.drawCircle(cx, cy, radius - bezelPaint.strokeWidth * 0.42f, bezelPaint)
+        Orb3DChrome.drawRecessedWellShadow(canvas, cx, cy, radius, 148)
+        Orb3DChrome.drawSapphireDome(canvas, cx, cy, radius, tiltX, tiltY, 0.90f)
+        canvas.restore()
+        Orb3DChrome.drawMachinedBezel(canvas, cx, cy, radius, MetallicFinish.CHAMPAGNE_GOLD, tiltX, tiltY, 0.070f)
     }
 }

@@ -13,29 +13,39 @@ import android.view.animation.OvershootInterpolator
 import kotlin.math.*
 
 /**
- * World-Class Dual-Tier Horological Radial Mode Selector Ring (20 Modes).
+ * World-Class 3D Dual-Tier Horological Command Ring (20 Modes) + Live 50%–400% Size Control Dock.
  *
- * - Inner Ring (8 Signature Modes — exact 45° symmetry): EARTH, CLOCK, B•P, DICE, LED, HYPNO, COSMOS, MOON
- * - Outer Ring (12 Sensor & Math Modes — exact 12-hour watch symmetry):
- *   POWER, NORTH, ZEN, LEVEL, ORBIT, SAND, EMF, MARBLE, BEAT, SUN, LUX, BARO
- * - Center Smoked-Sapphire Hub: Live highlighted mode title & accent gem
- * - Bottom Glass Capsule: Instant EARTH home jump & EXIT action
+ * - Inner Ring (8 Signature Modes — 45° symmetry): EARTH, CLOCK, B•P, DICE, LED, HYPNO, COSMOS, MOON
+ * - Outer Ring (12 Instrument Modes — 30° clock symmetry): POWER, NORTH, ZEN, LEVEL, ORBIT, SAND, EMF, MARBLE, BEAT, SUN, LUX, BARO
+ * - 3D Smoked-Glass Control Dock: Live draggable Size Slider (50%..400%) with - / + step buttons,
+ *   live % pill (tap to reset 100%), plus instant EARTH & EXIT pills.
  */
 class ModeSelectorRingView(
     context: Context,
     private val currentMode: OrbMode,
+    initialScale: Float,
     private val anchorCenterX: Float,
     private val anchorCenterY: Float,
     private val onSelectMode: (OrbMode) -> Unit,
+    private val onScaleChanged: (Float) -> Unit,
     private val onExitApp: () -> Unit,
     private val onDismiss: () -> Unit
 ) : View(context) {
+
+    companion object {
+        const val MIN_SCALE = 0.50f
+        const val MAX_SCALE = 4.00f
+    }
 
     private val innerModes = OrbMode.values().filter { it.isInnerRing }
     private val outerModes = OrbMode.values().filter { !it.isInnerRing }
 
     private var hoveredMode: OrbMode? = currentMode
     private var lastHapticMode: OrbMode? = currentMode
+    private var currentScale = initialScale.coerceIn(MIN_SCALE, MAX_SCALE)
+    private var isDraggingSlider = false
+    private var lastSliderStepTick = -1
+
     private var animProgress = 0f
     private var isClosing = false
     private var openAnimator: ValueAnimator? = null
@@ -56,19 +66,34 @@ class ModeSelectorRingView(
     private val nodeY = FloatArray(OrbMode.values().size)
     private val nodeHitR = FloatArray(OrbMode.values().size)
 
+    // Bottom 3D Glass Control Dock geometry (Row 1: Size Slider, Row 2: EARTH + EXIT)
+    private val dockPanelRect = RectF()
+    private val minusBtnRect = RectF()
+    private val plusBtnRect = RectF()
+    private val pctPillRect = RectF()
+    private val sliderTrackRect = RectF()
+    private val sliderHitRect = RectF()
     private val homeBtnRect = RectF()
     private val exitBtnRect = RectF()
 
+    // Paints
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glassHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bezelTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.argb(72, 232, 206, 146)
+    }
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.argb(62, 232, 206, 146)
+        color = Color.argb(66, 232, 206, 146)
     }
     private val outerBezelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val outerRimHiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val hubBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val hubBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val nodeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val nodeGlossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val nodeGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val nodeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -89,24 +114,38 @@ class ModeSelectorRingView(
         letterSpacing = 0.11f
     }
     private val hubSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(165, 232, 206, 146)
+        color = Color.argb(170, 232, 206, 146)
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         letterSpacing = 0.06f
     }
-    private val capsuleBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.argb(220, 10, 15, 28)
-    }
-    private val capsuleBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+
+    private val dockBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val dockBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = Color.argb(165, 232, 206, 146)
     }
-    private val capsuleTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val sliderRailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(150, 30, 41, 59)
+    }
+    private val sliderFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val sliderThumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val sliderThumbRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.parseColor("#FFF8E7")
+    }
+    private val dockTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        letterSpacing = 0.10f
+        letterSpacing = 0.08f
     }
+    private val pctTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FDE68A")
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    }
+
     private val tmpRect = RectF()
     private val tmpPath = Path()
 
@@ -115,7 +154,7 @@ class ModeSelectorRingView(
         openAnimator?.cancel()
         openAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 260L
-            interpolator = OvershootInterpolator(1.10f)
+            interpolator = OvershootInterpolator(1.08f)
             addUpdateListener { anim ->
                 animProgress = anim.animatedValue as Float
                 invalidate()
@@ -129,7 +168,7 @@ class ModeSelectorRingView(
         isClosing = true
         openAnimator?.cancel()
         openAnimator = ValueAnimator.ofFloat(animProgress.coerceAtMost(1f), 0f).apply {
-            duration = 160L
+            duration = 155L
             interpolator = DecelerateInterpolator(2.0f)
             addUpdateListener { anim ->
                 animProgress = anim.animatedValue as Float
@@ -146,9 +185,12 @@ class ModeSelectorRingView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        val minDim = min(w, h).toFloat()
-        val desiredDia = 336f * density
-        ringScale = min(1f, (minDim - 20f * density) / desiredDia).coerceAtLeast(0.68f)
+        // Fit both 324dp radial disc + 92dp sleek control dock cleanly on any screen orientation
+        val availW = w - 20f * density
+        val availH = h - 42f * density
+        val scaleByW = availW / (332f * density)
+        val scaleByH = availH / (432f * density)
+        ringScale = min(1f, min(scaleByW, scaleByH)).coerceAtLeast(0.62f)
 
         hubR = 34f * density * ringScale
         innerR = 68f * density * ringScale
@@ -157,10 +199,15 @@ class ModeSelectorRingView(
         nodeRInner = 15.0f * density * ringScale
         nodeROuter = 14.5f * density * ringScale
 
-        val pad = haloR + 12f * density
-        val topPad = haloR + 28f * density
-        val botPad = haloR + 62f * density
-        ringCx = anchorCenterX.coerceIn(pad, (w - pad).coerceAtLeast(pad))
+        val dockGap = 12f * density * ringScale
+        val dockH = 84f * density * ringScale
+        val dockW = 286f * density * ringScale
+
+        val padX = max(haloR, dockW * 0.5f) + 10f * density
+        val topPad = haloR + 24f * density
+        val botPad = haloR + dockGap + dockH + 18f * density
+
+        ringCx = anchorCenterX.coerceIn(padX, (w - padX).coerceAtLeast(padX))
         ringCy = anchorCenterY.coerceIn(topPad, (h - botPad).coerceAtLeast(topPad))
 
         for (i in innerModes.indices) {
@@ -175,53 +222,84 @@ class ModeSelectorRingView(
             val ang = Math.toRadians(-90.0 + i * (360.0 / outerModes.size))
             nodeX[mode.ordinal] = ringCx + cos(ang).toFloat() * outerR
             nodeY[mode.ordinal] = ringCy + sin(ang).toFloat() * outerR
-            nodeHitR[mode.ordinal] = 24f * density * ringScale
+            nodeHitR[mode.ordinal] = 23.5f * density * ringScale
         }
 
-        val capW = 86f * density * ringScale
-        val capH = 30f * density * ringScale
-        val capGap = 14f * density * ringScale
-        val capY = ringCy + haloR + 14f * density * ringScale
-        if (capY + capH <= h - 10f * density) {
-            homeBtnRect.set(ringCx - capW - capGap * 0.5f, capY, ringCx - capGap * 0.5f, capY + capH)
-            exitBtnRect.set(ringCx + capGap * 0.5f, capY, ringCx + capW + capGap * 0.5f, capY + capH)
-        } else {
-            val topCapY = (ringCy - haloR - capH - 12f * density * ringScale).coerceAtLeast(10f * density)
-            homeBtnRect.set(ringCx - capW - capGap * 0.5f, topCapY, ringCx - capGap * 0.5f, topCapY + capH)
-            exitBtnRect.set(ringCx + capGap * 0.5f, topCapY, ringCx + capW + capGap * 0.5f, topCapY + capH)
-        }
+        // Bottom 3D Smoked-Glass Control Dock
+        val dockTop = (ringCy + haloR + dockGap).coerceAtMost(h - dockH - 10f * density)
+        dockPanelRect.set(ringCx - dockW * 0.5f, dockTop, ringCx + dockW * 0.5f, dockTop + dockH)
 
+        val padIn = 12f * density * ringScale
+        val row1Cy = dockTop + 23f * density * ringScale
+        val btnSz = 24f * density * ringScale
+        val pctW = 46f * density * ringScale
+        val pctH = 22f * density * ringScale
+
+        minusBtnRect.set(dockPanelRect.left + padIn, row1Cy - btnSz * 0.5f, dockPanelRect.left + padIn + btnSz, row1Cy + btnSz * 0.5f)
+        pctPillRect.set(dockPanelRect.right - padIn - pctW, row1Cy - pctH * 0.5f, dockPanelRect.right - padIn, row1Cy + pctH * 0.5f)
+        plusBtnRect.set(pctPillRect.left - 8f * density * ringScale - btnSz, row1Cy - btnSz * 0.5f, pctPillRect.left - 8f * density * ringScale, row1Cy + btnSz * 0.5f)
+
+        val trackL = minusBtnRect.right + 10f * density * ringScale
+        val trackR = plusBtnRect.left - 10f * density * ringScale
+        val trackH = 5.5f * density * ringScale
+        sliderTrackRect.set(trackL, row1Cy - trackH * 0.5f, trackR, row1Cy + trackH * 0.5f)
+        sliderHitRect.set(trackL - 8f * density * ringScale, dockTop, trackR + 8f * density * ringScale, row1Cy + 20f * density * ringScale)
+
+        // Row 2: EARTH & EXIT sleek 3D pills
+        val row2Top = dockTop + 47f * density * ringScale
+        val row2H = 27f * density * ringScale
+        val halfW = (dockW - padIn * 2f - 10f * density * ringScale) * 0.5f
+        homeBtnRect.set(dockPanelRect.left + padIn, row2Top, dockPanelRect.left + padIn + halfW, row2Top + row2H)
+        exitBtnRect.set(homeBtnRect.right + 10f * density * ringScale, row2Top, dockPanelRect.right - padIn, row2Top + row2H)
+
+        // Shaders
         glassHaloPaint.shader = RadialGradient(
-            ringCx, ringCy, haloR,
-            intArrayOf(Color.argb(234, 10, 16, 30), Color.argb(220, 7, 11, 22), Color.argb(198, 4, 7, 15)),
-            floatArrayOf(0f, 0.72f, 1f),
+            ringCx, ringCy - haloR * 0.14f, haloR * 1.06f,
+            intArrayOf(Color.argb(236, 15, 23, 42), Color.argb(228, 8, 12, 24), Color.argb(214, 4, 7, 15)),
+            floatArrayOf(0f, 0.70f, 1f),
             Shader.TileMode.CLAMP
         )
 
-        outerBezelPaint.strokeWidth = 2.0f * density * ringScale
+        outerBezelPaint.strokeWidth = 3.2f * density * ringScale
         outerBezelPaint.shader = LinearGradient(
             ringCx - haloR, ringCy - haloR, ringCx + haloR, ringCy + haloR,
-            intArrayOf(Color.argb(215, 255, 246, 222), Color.argb(145, 212, 175, 90), Color.argb(85, 100, 116, 139), Color.argb(175, 234, 209, 150)),
-            floatArrayOf(0f, 0.35f, 0.72f, 1f),
+            intArrayOf(Color.parseColor("#FFF8E6"), Color.parseColor("#D4AF5A"), Color.parseColor("#475569"), Color.parseColor("#EAD196")),
+            floatArrayOf(0f, 0.34f, 0.72f, 1f),
             Shader.TileMode.CLAMP
         )
 
+        outerRimHiPaint.strokeWidth = 1.0f * density * ringScale
+        outerRimHiPaint.color = Color.argb(135, 255, 250, 235)
+
         hubBgPaint.shader = RadialGradient(
-            ringCx, ringCy - hubR * 0.2f, hubR * 1.15f,
-            intArrayOf(Color.parseColor("#1E293B"), Color.parseColor("#0B1120")),
+            ringCx, ringCy - hubR * 0.22f, hubR * 1.2f,
+            intArrayOf(Color.parseColor("#24324B"), Color.parseColor("#0B1120")),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP
         )
 
+        dockBgPaint.shader = LinearGradient(
+            ringCx, dockPanelRect.top, ringCx, dockPanelRect.bottom,
+            Color.argb(236, 16, 23, 40), Color.argb(236, 7, 11, 22), Shader.TileMode.CLAMP
+        )
+
+        sliderFillPaint.shader = LinearGradient(
+            sliderTrackRect.left, row1Cy, sliderTrackRect.right, row1Cy,
+            Color.parseColor("#38BDF8"), Color.parseColor("#F59E0B"), Shader.TileMode.CLAMP
+        )
+
+        bezelTickPaint.strokeWidth = 1.1f * density * ringScale
         trackPaint.strokeWidth = 1.0f * density * ringScale
-        hubBorderPaint.strokeWidth = 1.4f * density * ringScale
+        hubBorderPaint.strokeWidth = 1.6f * density * ringScale
         nodeBorderPaint.strokeWidth = 1.3f * density * ringScale
-        capsuleBorderPaint.strokeWidth = 1.1f * density * ringScale
+        dockBorderPaint.strokeWidth = 1.2f * density * ringScale
+        sliderThumbRimPaint.strokeWidth = 1.3f * density * ringScale
 
         nodeLabelPaint.textSize = 7.2f * density * ringScale
         hubTitlePaint.textSize = 11.0f * density * ringScale
         hubSubPaint.textSize = 6.6f * density * ringScale
-        capsuleTextPaint.textSize = 9.5f * density * ringScale
+        dockTextPaint.textSize = 9.5f * density * ringScale
+        pctTextPaint.textSize = 9.2f * density * ringScale
     }
 
     private fun hitTestMode(x: Float, y: Float): OrbMode? {
@@ -237,28 +315,94 @@ class ModeSelectorRingView(
         return bestMode
     }
 
+    private fun updateScaleFromSliderX(touchX: Float) {
+        val frac = ((touchX - sliderTrackRect.left) / sliderTrackRect.width().coerceAtLeast(1f)).coerceIn(0f, 1f)
+        var rawScale = MIN_SCALE + frac * (MAX_SCALE - MIN_SCALE)
+        // Subtle magnetic detent right around 100% (0.95..1.05) so returning to exact 100% feels effortless!
+        if (abs(rawScale - 1.0f) < 0.055f) rawScale = 1.0f
+        // Snap cleanly to 5% increments
+        val snapped = ((rawScale * 20f).roundToInt() / 20f).coerceIn(MIN_SCALE, MAX_SCALE)
+        if (abs(snapped - currentScale) >= 0.01f) {
+            currentScale = snapped
+            val tickStep = (currentScale * 4f).roundToInt() // haptic tick every 25%
+            if (tickStep != lastSliderStepTick) {
+                lastSliderStepTick = tickStep
+                performHapticFeedback(
+                    if (currentScale == 1.0f) HapticFeedbackConstants.VIRTUAL_KEY else HapticFeedbackConstants.CLOCK_TICK
+                )
+            }
+            onScaleChanged(currentScale)
+            invalidate()
+        }
+    }
+
+    private fun stepScale(delta: Float) {
+        val next = ((currentScale + delta) * 20f).roundToInt() / 20f
+        val clamped = next.coerceIn(MIN_SCALE, MAX_SCALE)
+        if (abs(clamped - currentScale) >= 0.01f) {
+            currentScale = clamped
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            onScaleChanged(currentScale)
+            invalidate()
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (isClosing) return true
         when (event.action) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+            MotionEvent.ACTION_DOWN -> {
+                if (sliderHitRect.contains(event.x, event.y)) {
+                    isDraggingSlider = true
+                    lastSliderStepTick = (currentScale * 4f).roundToInt()
+                    updateScaleFromSliderX(event.x)
+                    return true
+                }
+                val hit = hitTestMode(event.x, event.y)
+                if (hit != null) {
+                    if (hit != lastHapticMode) {
+                        lastHapticMode = hit
+                        hoveredMode = hit
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        invalidate()
+                    }
+                } else {
+                    hoveredMode = currentMode
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (isDraggingSlider) {
+                    updateScaleFromSliderX(event.x)
+                    return true
+                }
                 val hit = hitTestMode(event.x, event.y)
                 if (hit != null && hit != lastHapticMode) {
                     lastHapticMode = hit
                     hoveredMode = hit
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     invalidate()
-                } else if (hit == null && event.action == MotionEvent.ACTION_DOWN) {
-                    hoveredMode = currentMode
-                    invalidate()
                 }
             }
             MotionEvent.ACTION_UP -> {
+                if (isDraggingSlider) {
+                    isDraggingSlider = false
+                    return true
+                }
                 val hit = hitTestMode(event.x, event.y)
                 when {
                     hit != null -> {
                         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         closeWith { onSelectMode(hit) }
+                    }
+                    minusBtnRect.contains(event.x, event.y) -> stepScale(-0.25f)
+                    plusBtnRect.contains(event.x, event.y) -> stepScale(0.25f)
+                    pctPillRect.contains(event.x, event.y) -> {
+                        // Tap live % pill resets straight to 100%!
+                        currentScale = 1.0f
+                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onScaleChanged(currentScale)
+                        invalidate()
                     }
                     homeBtnRect.contains(event.x, event.y) -> {
                         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -268,10 +412,16 @@ class ModeSelectorRingView(
                         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                         closeWith { onExitApp() }
                     }
+                    dockPanelRect.contains(event.x, event.y) -> {
+                        // Tap empty area inside control dock keeps menu open
+                    }
                     else -> closeWith { onDismiss() }
                 }
             }
-            MotionEvent.ACTION_CANCEL -> closeWith { onDismiss() }
+            MotionEvent.ACTION_CANCEL -> {
+                isDraggingSlider = false
+                closeWith { onDismiss() }
+            }
         }
         return true
     }
@@ -281,17 +431,44 @@ class ModeSelectorRingView(
         val alpha01 = animProgress.coerceIn(0f, 1f)
         val scale = 0.72f + 0.28f * animProgress
 
-        scrimPaint.color = Color.argb((120f * alpha01).toInt(), 3, 6, 14)
+        // Slightly lighter scrim while dragging the Size Slider so you clearly watch Bob resize live!
+        val scrimMax = if (isDraggingSlider) 72f else 124f
+        scrimPaint.color = Color.argb((scrimMax * alpha01).toInt(), 3, 6, 14)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
 
+        // While actively dragging the slider, make the ring subtly translucent so Bob shines through!
+        val ringAlphaInt = if (isDraggingSlider) 120 else 255
         canvas.save()
         canvas.scale(scale, scale, ringCx, ringCy)
+        if (ringAlphaInt < 255) {
+            canvas.saveLayerAlpha(
+                ringCx - haloR - 10f, ringCy - haloR - 10f,
+                ringCx + haloR + 10f, ringCy + haloR + 10f,
+                ringAlphaInt
+            )
+        }
 
+        // 1. 3D Smoked-Obsidian Radial Plate + Machined Champagne-Gold Bezel
         canvas.drawCircle(ringCx, ringCy, haloR, glassHaloPaint)
-        canvas.drawCircle(ringCx, ringCy, haloR - 1f, outerBezelPaint)
+        canvas.drawCircle(ringCx, ringCy, haloR - outerBezelPaint.strokeWidth * 0.45f, outerBezelPaint)
+        canvas.drawCircle(ringCx, ringCy, haloR - outerBezelPaint.strokeWidth * 0.95f, outerRimHiPaint)
+
+        // Fine 24-tick chronograph chapter markers around outer bezel edge
+        for (t in 0 until 24) {
+            val a = Math.toRadians(t * 15.0)
+            val rIn = haloR - (if (t % 2 == 0) 8.5f else 5.5f) * density * ringScale
+            val rOut = haloR - 3.2f * density * ringScale
+            canvas.drawLine(
+                ringCx + cos(a).toFloat() * rIn, ringCy + sin(a).toFloat() * rIn,
+                ringCx + cos(a).toFloat() * rOut, ringCy + sin(a).toFloat() * rOut,
+                bezelTickPaint
+            )
+        }
+
         canvas.drawCircle(ringCx, ringCy, innerR, trackPaint)
         canvas.drawCircle(ringCx, ringCy, outerR, trackPaint)
 
+        // 2. 20 Tactile 3D Jewel Mode Nodes (8 Inner + 12 Outer)
         for (mode in OrbMode.values()) {
             val nr = if (mode.isInnerRing) nodeRInner else nodeROuter
             val mx = nodeX[mode.ordinal]
@@ -302,21 +479,28 @@ class ModeSelectorRingView(
 
             if (isSelected || isHovered) {
                 nodeGlowPaint.color = accent
-                nodeGlowPaint.alpha = if (isSelected) 90 else 72
+                nodeGlowPaint.alpha = if (isSelected) 92 else 74
                 canvas.drawCircle(mx, my, nr * 1.24f, nodeGlowPaint)
             }
 
             nodeBgPaint.color = when {
-                isSelected -> Color.argb(235, Color.red(accent) / 3 + 18, Color.green(accent) / 3 + 22, Color.blue(accent) / 3 + 30)
-                isHovered -> Color.argb(225, 30, 41, 59)
-                else -> Color.argb(198, 13, 19, 34)
+                isSelected -> Color.argb(242, Color.red(accent) / 3 + 22, Color.green(accent) / 3 + 26, Color.blue(accent) / 3 + 36)
+                isHovered -> Color.argb(232, 30, 41, 59)
+                else -> Color.argb(210, 13, 19, 34)
             }
             canvas.drawCircle(mx, my, nr, nodeBgPaint)
+
+            // Subtle upper dome glass gloss on each jewel node
+            nodeGlossPaint.shader = LinearGradient(
+                mx, my - nr, mx, my + nr * 0.2f,
+                Color.argb(56, 255, 255, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(mx, my, nr * 0.92f, nodeGlossPaint)
 
             nodeBorderPaint.color = when {
                 isSelected -> Color.parseColor("#F3D27A")
                 isHovered -> accent
-                else -> Color.argb(95, Color.red(accent), Color.green(accent), Color.blue(accent))
+                else -> Color.argb(105, Color.red(accent), Color.green(accent), Color.blue(accent))
             }
             canvas.drawCircle(mx, my, nr, nodeBorderPaint)
 
@@ -325,15 +509,16 @@ class ModeSelectorRingView(
             nodeLabelPaint.color = when {
                 isSelected -> Color.parseColor("#FDE68A")
                 isHovered -> Color.WHITE
-                else -> Color.argb(198, 226, 232, 240)
+                else -> Color.argb(202, 226, 232, 240)
             }
-            canvas.drawText(mode.shortLabel, mx, my + nr + 9.2f * density * ringScale, nodeLabelPaint)
+            canvas.drawText(mode.shortLabel, mx, my + nr + 9.0f * density * ringScale, nodeLabelPaint)
         }
 
+        // 3. Center Smoked-Sapphire Hub
         val focus = hoveredMode ?: currentMode
         canvas.drawCircle(ringCx, ringCy, hubR, hubBgPaint)
         hubBorderPaint.color = focus.accentColor
-        hubBorderPaint.alpha = 215
+        hubBorderPaint.alpha = 220
         canvas.drawCircle(ringCx, ringCy, hubR, hubBorderPaint)
 
         iconFillPaint.color = focus.accentColor
@@ -342,25 +527,73 @@ class ModeSelectorRingView(
         val tY = ringCy - (hubTitlePaint.descent() + hubTitlePaint.ascent()) * 0.5f + 1.5f * density * ringScale
         canvas.drawText(focus.shortLabel, ringCx, tY, hubTitlePaint)
         canvas.drawText(if (focus == currentMode) "CLOSE" else "SELECT", ringCx, ringCy + hubR * 0.48f, hubSubPaint)
+
+        if (ringAlphaInt < 255) canvas.restore()
         canvas.restore()
 
+        // 4. Sleek 3D Smoked-Glass Control Dock (Live 50%-400% Size Slider + EARTH / EXIT)
         if (alpha01 > 0.1f) {
-            val cr = homeBtnRect.height() * 0.5f
-            capsuleBgPaint.alpha = (220f * alpha01).toInt()
-            capsuleBorderPaint.alpha = (165f * alpha01).toInt()
-
-            canvas.drawRoundRect(homeBtnRect, cr, cr, capsuleBgPaint)
-            canvas.drawRoundRect(homeBtnRect, cr, cr, capsuleBorderPaint)
-            capsuleTextPaint.color = Color.argb((245f * alpha01).toInt(), 125, 211, 252)
-            val hTy = homeBtnRect.centerY() - (capsuleTextPaint.descent() + capsuleTextPaint.ascent()) * 0.5f
-            canvas.drawText("EARTH", homeBtnRect.centerX(), hTy, capsuleTextPaint)
-
-            canvas.drawRoundRect(exitBtnRect, cr, cr, capsuleBgPaint)
-            canvas.drawRoundRect(exitBtnRect, cr, cr, capsuleBorderPaint)
-            capsuleTextPaint.color = Color.argb((245f * alpha01).toInt(), 251, 113, 133)
-            val eTy = exitBtnRect.centerY() - (capsuleTextPaint.descent() + capsuleTextPaint.ascent()) * 0.5f
-            canvas.drawText("EXIT", exitBtnRect.centerX(), eTy, capsuleTextPaint)
+            drawControlDock(canvas, alpha01)
         }
+    }
+
+    private fun drawControlDock(canvas: Canvas, alpha01: Float) {
+        val dockCr = 18f * density * ringScale
+        dockBgPaint.alpha = (236f * alpha01).toInt()
+        dockBorderPaint.alpha = (175f * alpha01).toInt()
+
+        canvas.drawRoundRect(dockPanelRect, dockCr, dockCr, dockBgPaint)
+        canvas.drawRoundRect(dockPanelRect, dockCr, dockCr, dockBorderPaint)
+
+        // Row 1: '-' button, Champagne Size Slider (50%..400%), '+' button, and live % reset pill
+        Orb3DChrome.drawRaisedPill(canvas, minusBtnRect, Color.argb((175f * alpha01).toInt(), 232, 206, 146))
+        dockTextPaint.color = Color.argb((245f * alpha01).toInt(), 255, 248, 230)
+        val mTy = minusBtnRect.centerY() - (dockTextPaint.descent() + dockTextPaint.ascent()) * 0.5f
+        canvas.drawText("−", minusBtnRect.centerX(), mTy, dockTextPaint)
+
+        Orb3DChrome.drawRaisedPill(canvas, plusBtnRect, Color.argb((175f * alpha01).toInt(), 232, 206, 146))
+        canvas.drawText("+", plusBtnRect.centerX(), mTy, dockTextPaint)
+
+        // Slider Track & Active Fill
+        val tr = sliderTrackRect.height() * 0.5f
+        canvas.drawRoundRect(sliderTrackRect, tr, tr, sliderRailPaint)
+
+        val frac = ((currentScale - MIN_SCALE) / (MAX_SCALE - MIN_SCALE)).coerceIn(0f, 1f)
+        val thumbX = sliderTrackRect.left + frac * sliderTrackRect.width()
+        val thumbY = sliderTrackRect.centerY()
+        tmpRect.set(sliderTrackRect.left, sliderTrackRect.top, thumbX.coerceAtLeast(sliderTrackRect.left + tr), sliderTrackRect.bottom)
+        canvas.drawRoundRect(tmpRect, tr, tr, sliderFillPaint)
+
+        // Tiny 100% tick notch on track
+        val tick100X = sliderTrackRect.left + ((1.0f - MIN_SCALE) / (MAX_SCALE - MIN_SCALE)) * sliderTrackRect.width()
+        canvas.drawLine(tick100X, sliderTrackRect.top - 3f * density * ringScale, tick100X, sliderTrackRect.bottom + 3f * density * ringScale, bezelTickPaint)
+
+        // Raised 3D Metallic Slider Thumb
+        val thumbR = (if (isDraggingSlider) 9.5f else 8.0f) * density * ringScale
+        sliderThumbPaint.shader = RadialGradient(
+            thumbX - thumbR * 0.3f, thumbY - thumbR * 0.3f, thumbR * 1.4f,
+            intArrayOf(Color.parseColor("#FFFBEB"), Color.parseColor("#E6C068"), Color.parseColor("#7A5C22")),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(thumbX, thumbY, thumbR, sliderThumbPaint)
+        canvas.drawCircle(thumbX, thumbY, thumbR, sliderThumbRimPaint)
+
+        // Live Percentage Pill (tap to reset straight to 100%)
+        Orb3DChrome.drawRaisedPill(canvas, pctPillRect, Color.argb((185f * alpha01).toInt(), 245, 198, 72))
+        val pctLabel = "${(currentScale * 100f).roundToInt()}%"
+        val pTy = pctPillRect.centerY() - (pctTextPaint.descent() + pctTextPaint.ascent()) * 0.5f
+        canvas.drawText(pctLabel, pctPillRect.centerX(), pTy, pctTextPaint)
+
+        // Row 2: EARTH & EXIT sleek 3D pills
+        Orb3DChrome.drawRaisedPill(canvas, homeBtnRect, Color.argb((175f * alpha01).toInt(), 56, 189, 248))
+        dockTextPaint.color = Color.argb((248f * alpha01).toInt(), 125, 211, 252)
+        val hTy = homeBtnRect.centerY() - (dockTextPaint.descent() + dockTextPaint.ascent()) * 0.5f
+        canvas.drawText("EARTH", homeBtnRect.centerX(), hTy, dockTextPaint)
+
+        Orb3DChrome.drawRaisedPill(canvas, exitBtnRect, Color.argb((175f * alpha01).toInt(), 244, 63, 94))
+        dockTextPaint.color = Color.argb((248f * alpha01).toInt(), 251, 113, 133)
+        canvas.drawText("EXIT", exitBtnRect.centerX(), hTy, dockTextPaint)
     }
 
     private fun drawModeIcon(canvas: Canvas, mode: OrbMode, mx: Float, my: Float, r: Float, color: Int) {
@@ -388,13 +621,12 @@ class ModeSelectorRingView(
             }
             OrbMode.DICE -> {
                 tmpRect.set(mx - r * 0.74f, my - r * 0.74f, mx + r * 0.74f, my + r * 0.74f)
-                canvas.drawRoundRect(tmpRect, r * 0.22f, r * 0.22f, iconPaint)
+                canvas.drawRoundRect(tmpRect, r * 0.26f, r * 0.26f, iconPaint)
                 canvas.drawCircle(mx - r * 0.30f, my - r * 0.30f, r * 0.13f, iconFillPaint)
                 canvas.drawCircle(mx, my, r * 0.13f, iconFillPaint)
                 canvas.drawCircle(mx + r * 0.30f, my + r * 0.30f, r * 0.13f, iconFillPaint)
             }
             OrbMode.LED -> {
-                // Iconic glowing 7-segment "8" glyph
                 val hw = r * 0.50f; val hh = r * 0.78f
                 canvas.drawLine(mx - hw, my - hh, mx + hw, my - hh, iconPaint)
                 canvas.drawLine(mx - hw, my, mx + hw, my, iconPaint)
@@ -403,7 +635,6 @@ class ModeSelectorRingView(
                 canvas.drawLine(mx + hw, my - hh, mx + hw, my + hh, iconPaint)
             }
             OrbMode.HYPNO -> {
-                // Crisp hypnotic logarithmic spiral glyph
                 tmpPath.reset()
                 for (s in 0..22) {
                     val f = s / 22f
@@ -416,7 +647,6 @@ class ModeSelectorRingView(
                 canvas.drawPath(tmpPath, iconPaint)
             }
             OrbMode.COSMOS -> {
-                // Iconic tilted Gargantua ringed black hole vector emblem
                 canvas.save()
                 canvas.translate(mx, my)
                 canvas.rotate(-22f)

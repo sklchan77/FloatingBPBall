@@ -15,16 +15,16 @@ import kotlin.math.*
  * - Solid 3D Sun (limb-darkened plasma star + corona) and solid 3D Moon (cratered sphere lit
  *   dynamically by the live Sun vector) projected above their real locations over Earth with
  *   perspective scaling, ground nadir markers, subtle altitude tethers, and front/back occlusion.
- * - Locked 100% in sync with Earth's smooth West-to-East 360° per 30-minute rotation.
+ * - Locked 100% in sync with Earth's smooth West-to-East 360° per 10-minute rotation.
  * - Single Tap smoothly glides to center on your local timezone's longitude for 5 seconds.
  */
 class EarthGlobeRenderer(private val context: Context) {
 
     companion object {
-        private const val BUFFER_SIZE = 160
-        private const val SUN_SPRITE_SIZE = 56
-        private const val MOON_SPRITE_SIZE = 44
-        private const val ROTATION_PERIOD_MS = 30.0 * 60.0 * 1000.0
+        private const val BUFFER_SIZE = 192
+        private const val SUN_SPRITE_SIZE = 72
+        private const val MOON_SPRITE_SIZE = 56
+        private const val ROTATION_PERIOD_MS = 10.0 * 60.0 * 1000.0 // Exact 360° per 10 mins
         private const val CAM_LAT_DEG = 15.0
         private const val FOCUS_GLIDE_MS = 1000L
         private const val FOCUS_HOLD_MS = 5000L
@@ -162,8 +162,10 @@ class EarthGlobeRenderer(private val context: Context) {
             Shader.TileMode.CLAMP
         )
 
-        tetherPaint.strokeWidth = (radius * 0.032f).coerceAtLeast(1.4f)
-        nadirRingPaint.strokeWidth = (radius * 0.028f).coerceAtLeast(1.3f)
+        rimPaint.strokeWidth = (radius * 0.028f).coerceAtLeast(1.5f)
+        focusRingPaint.strokeWidth = (radius * 0.036f).coerceAtLeast(1.8f)
+        tetherPaint.strokeWidth = (radius * 0.030f).coerceAtLeast(1.3f)
+        nadirRingPaint.strokeWidth = (radius * 0.028f).coerceAtLeast(1.2f)
     }
 
     fun focusLocalTimezone() {

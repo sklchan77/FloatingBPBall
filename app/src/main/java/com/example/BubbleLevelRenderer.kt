@@ -182,14 +182,10 @@ class BubbleLevelRenderer(private val onLevelSnap: () -> Unit) {
             canvas.drawText(txt, cx, tyText, pillTextPaint)
         }
 
-        // 5. Crystal shading & tilt sheen
-        canvas.drawCircle(cx, cy, radius, vignettePaint)
-        canvas.save()
-        canvas.translate(cx - radius * 0.24f + tiltX * radius * 0.18f, cy - radius * 0.26f + tiltY * radius * 0.18f)
-        canvas.drawCircle(0f, 0f, radius * 0.58f, glarePaint)
-        canvas.restore()
+        Orb3DChrome.drawRecessedWellShadow(canvas, cx, cy, radius, 152)
+        Orb3DChrome.drawSapphireDome(canvas, cx, cy, radius, tiltX, tiltY, 0.96f)
         canvas.restore()
 
-        canvas.drawCircle(cx, cy, radius - bezelPaint.strokeWidth * 0.42f, bezelPaint)
+        Orb3DChrome.drawMachinedBezel(canvas, cx, cy, radius, MetallicFinish.EMERALD_GOLD, tiltX, tiltY, 0.072f)
     }
 }

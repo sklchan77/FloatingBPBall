@@ -128,6 +128,7 @@ class BatteryOrbRenderer(private val context: Context) {
             Shader.TileMode.CLAMP
         )
 
+        rimPaint.strokeWidth = (radius * 0.036f).coerceAtLeast(1.6f)
         rimPaint.shader = LinearGradient(
             cx - radius, cy - radius, cx + radius, cy + radius,
             Color.argb(175, 255, 255, 255),
@@ -234,16 +235,10 @@ class BatteryOrbRenderer(private val context: Context) {
         canvas.drawText(label, cx, textY, pctTextPaint)
 
         canvas.drawCircle(cx, cy, radius, shadingPaint)
-        canvas.save()
-        canvas.translate(
-            cx - radius * 0.28f + tiltX * radius * 0.16f,
-            cy - radius * 0.30f + tiltY * radius * 0.16f
-        )
-        canvas.drawCircle(0f, 0f, radius * 0.42f, specularPaint)
-        canvas.restore()
+        Orb3DChrome.drawSapphireDome(canvas, cx, cy, radius, tiltX, tiltY, 1.08f)
         canvas.restore()
 
-        canvas.drawCircle(cx, cy, radius - 1f, rimPaint)
+        Orb3DChrome.drawMachinedBezel(canvas, cx, cy, radius, MetallicFinish.OBSIDIAN_GLASS, tiltX, tiltY, 0.054f)
     }
 
     private fun buildWavePath(
