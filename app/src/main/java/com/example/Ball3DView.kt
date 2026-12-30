@@ -15,20 +15,21 @@ import kotlin.math.min
 import kotlin.math.sin
 
 enum class OrbMode {
-    BP,
+    GLOBE,
     CLOCK,
-    GLOBE;
+    BP;
 
     fun next(): OrbMode = when (this) {
-        BP -> CLOCK
-        CLOCK -> GLOBE
-        GLOBE -> BP
+        GLOBE -> CLOCK
+        CLOCK -> BP
+        BP -> GLOBE
     }
 }
 
 class Ball3DView(context: Context) : View(context) {
 
-    var currentMode: OrbMode = OrbMode.BP
+    // Start directly on 3D Earth (Bob)
+    var currentMode: OrbMode = OrbMode.GLOBE
         private set
 
     private val randomEngine = EliteRandomEngine()
@@ -46,7 +47,7 @@ class Ball3DView(context: Context) : View(context) {
     private var morphGlowAlpha = 0
     private var morphAnimator: ValueAnimator? = null
 
-    // Mode-aware background ticker (0% CPU in idle BP, 10Hz in Clock, 4Hz in Globe)
+    // Mode-aware background ticker (4Hz in Globe, 10Hz in Clock, 0% CPU in idle BP)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val tickerRunnable = object : Runnable {
         override fun run() {
@@ -108,6 +109,19 @@ class Ball3DView(context: Context) : View(context) {
     private val ovalRect = RectF()
     private val clipPath = Path()
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        mainHandler.removeCallbacks(tickerRunnable)
+        if (currentMode != OrbMode.BP) {
+            mainHandler.post(tickerRunnable)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        mainHandler.removeCallbacks(tickerRunnable)
+        super.onDetachedFromWindow()
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         cx = w / 2f
@@ -163,7 +177,7 @@ class Ball3DView(context: Context) : View(context) {
     }
 
     /**
-     * Cycles infinitely on Long Press: BP -> Clock -> Globe -> BP
+     * Cycles infinitely on Long Press: 3D Earth -> Clock -> BP Ball -> 3D Earth
      */
     fun cycleMode() {
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -254,9 +268,9 @@ class Ball3DView(context: Context) : View(context) {
         canvas.drawCircle(cx, cy + radius * 0.12f, radius * 1.12f, shadowPaint)
 
         when (currentMode) {
-            OrbMode.BP -> drawBpOrb(canvas)
-            OrbMode.CLOCK -> clockRenderer.draw(canvas, clipPath)
             OrbMode.GLOBE -> globeRenderer.draw(canvas)
+            OrbMode.CLOCK -> clockRenderer.draw(canvas, clipPath)
+            OrbMode.BP -> drawBpOrb(canvas)
         }
 
         // Subtle champagne shimmer ring when switching modes
