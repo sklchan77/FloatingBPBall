@@ -1,7 +1,5 @@
 package com.example.floatingbpball
 
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -16,12 +14,13 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.DisplayMetrics
 import android.view.GestureDetector
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
 import kotlin.math.abs
 
 class FloatingBallService : Service() {
@@ -30,7 +29,6 @@ class FloatingBallService : Service() {
         private const val PREFS_NAME = "bob_orb_prefs"
         private const val KEY_POS_X = "pos_x"
         private const val KEY_POS_Y = "pos_y"
-        private const val KEY_MODE = "orb_mode"
         private const val AUTO_DIM_DELAY_MS = 15000L
         private const val DIM_ALPHA = 0.70f
     }
@@ -39,14 +37,13 @@ class FloatingBallService : Service() {
     private lateinit var ballView: Ball3DView
     private lateinit var params: WindowManager.LayoutParams
     private lateinit var prefs: SharedPreferences
+    private var selectorView: ModeSelectorRingView? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var snapAnimator: ValueAnimator? = null
     private var sizePx: Int = 0
-    private var edgeMarginPx: Int = 0
 
     private val autoDimRunnable = Runnable {
-        if (::ballView.isInitialized && ballView.isAttachedToWindow) {
+        if (selectorView == null && ::ballView.isInitialized && ballView.isAttachedToWindow) {
             ballView.animate().alpha(DIM_ALPHA).setDuration(600L).start()
         }
     }
@@ -60,24 +57,17 @@ class FloatingBallService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
         val density = resources.displayMetrics.density
-        sizePx = (82 * density).toInt()
-        edgeMarginPx = (8 * density).toInt()
+        sizePx = (96 * density).toInt()
 
-        val savedMode = OrbMode.fromName(prefs.getString(KEY_MODE, OrbMode.GLOBE.name))
+        // Always start directly on 3D Earth (Bob) every time the app opens
         ballView = Ball3DView(
             context = this,
-            initialMode = savedMode,
-            onModeChanged = { newMode ->
-                prefs.edit().putString(KEY_MODE, newMode.name).apply()
-            },
-            onUserActivity = {
-                wakeOrbAndScheduleDim()
-            }
+            initialMode = OrbMode.GLOBE,
+            onUserActivity = { wakeOrbAndScheduleDim() }
         )
 
-        val screenW = resources.displayMetrics.widthPixels
-        val screenH = resources.displayMetrics.heightPixels
-        val defaultX = edgeMarginPx
+        val (screenW, screenH) = getScreenSize()
+        val defaultX = (8 * density).toInt()
         val defaultY = (screenH * 0.28f).toInt()
         val savedX = prefs.getInt(KEY_POS_X, defaultX).coerceIn(0, (screenW - sizePx).coerceAtLeast(0))
         val savedY = prefs.getInt(KEY_POS_Y, defaultY).coerceIn(0, (screenH - sizePx).coerceAtLeast(0))
@@ -109,21 +99,24 @@ class FloatingBallService : Service() {
                 override fun onDown(e: MotionEvent): Boolean = true
 
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                    if (!isDragging && !longPressHandled) {
-                        ballView.onSingleTap(e.rawX, e.rawY)
+                    if (!isDragging && !longPressHandled && selectorView == null) {
+                        ballView.onSingleTap(e.rawX, e.rawY, e.x, e.y)
                     }
                     return true
                 }
 
                 override fun onLongPress(e: MotionEvent) {
-                    if (!isDragging) {
+                    if (!isDragging && selectorView == null) {
                         longPressHandled = true
-                        ballView.cycleMode()
+                        ballView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        openModeSelectorRing()
                     }
                 }
 
                 override fun onDoubleTap(e: MotionEvent): Boolean {
-                    stopSelf()
+                    if (selectorView == null) {
+                        stopSelf()
+                    }
                     return true
                 }
             }
@@ -136,7 +129,6 @@ class FloatingBallService : Service() {
 
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    snapAnimator?.cancel()
                     wakeOrbAndScheduleDim()
                     initialX = params.x
                     initialY = params.y
@@ -146,13 +138,12 @@ class FloatingBallService : Service() {
                     longPressHandled = false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!longPressHandled) {
+                    if (!longPressHandled && selectorView == null) {
                         val dx = (event.rawX - initialTouchX).toInt()
                         val dy = (event.rawY - initialTouchY).toInt()
                         if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                             isDragging = true
-                            val sw = resources.displayMetrics.widthPixels
-                            val sh = resources.displayMetrics.heightPixels
+                            val (sw, sh) = getScreenSize()
                             params.x = (initialX + dx).coerceIn(0, (sw - sizePx).coerceAtLeast(0))
                             params.y = (initialY + dy).coerceIn(0, (sh - sizePx).coerceAtLeast(0))
                             windowManager.updateViewLayout(ballView, params)
@@ -161,7 +152,7 @@ class FloatingBallService : Service() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (isDragging) {
-                        applyMagneticEdgeSnap()
+                        savePosition(params.x, params.y)
                     }
                     longPressHandled = false
                     wakeOrbAndScheduleDim()
@@ -174,38 +165,73 @@ class FloatingBallService : Service() {
         wakeOrbAndScheduleDim()
     }
 
-    private fun applyMagneticEdgeSnap() {
-        val sw = resources.displayMetrics.widthPixels
-        val maxX = (sw - sizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-        val snapThreshold = (sw * 0.28f).toInt()
+    private fun openModeSelectorRing() {
+        if (selectorView != null) return
+        mainHandler.removeCallbacks(autoDimRunnable)
+        ballView.setPausedForMenu(true)
 
-        val targetX = when {
-            params.x <= snapThreshold -> edgeMarginPx
-            params.x + sizePx >= sw - snapThreshold -> maxX
-            else -> params.x
-        }
+        val anchorCx = params.x + sizePx * 0.5f
+        val anchorCy = params.y + sizePx * 0.5f
 
-        if (targetX == params.x) {
-            savePosition(params.x, params.y)
-            return
-        }
-
-        snapAnimator?.cancel()
-        snapAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
-            duration = 260L
-            interpolator = DecelerateInterpolator(2.2f)
-            addUpdateListener { anim ->
-                if (ballView.isAttachedToWindow) {
-                    params.x = anim.animatedValue as Int
-                    windowManager.updateViewLayout(ballView, params)
-                }
+        val ring = ModeSelectorRingView(
+            context = this,
+            currentMode = ballView.currentMode,
+            anchorCenterX = anchorCx,
+            anchorCenterY = anchorCy,
+            onSelectMode = { chosen ->
+                dismissModeSelectorRing()
+                ballView.setMode(chosen)
+                wakeOrbAndScheduleDim()
+            },
+            onExitApp = {
+                dismissModeSelectorRing()
+                stopSelf()
+            },
+            onDismiss = {
+                dismissModeSelectorRing()
+                ballView.setPausedForMenu(false)
+                wakeOrbAndScheduleDim()
             }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    savePosition(params.x, params.y)
-                }
-            })
-            start()
+        )
+
+        val ringParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+
+        selectorView = ring
+        windowManager.addView(ring, ringParams)
+    }
+
+    private fun dismissModeSelectorRing() {
+        val ring = selectorView ?: return
+        selectorView = null
+        try {
+            if (ring.isAttachedToWindow) {
+                windowManager.removeView(ring)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun getScreenSize(): Pair<Int, Int> {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = windowManager.maximumWindowMetrics.bounds
+                Pair(bounds.width(), bounds.height())
+            } else {
+                val dm = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay.getRealMetrics(dm)
+                Pair(dm.widthPixels, dm.heightPixels)
+            }
+        } catch (_: Exception) {
+            Pair(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
         }
     }
 
@@ -219,7 +245,9 @@ class FloatingBallService : Service() {
             ballView.animate().cancel()
             ballView.animate().alpha(1.0f).setDuration(150L).start()
         }
-        mainHandler.postDelayed(autoDimRunnable, AUTO_DIM_DELAY_MS)
+        if (selectorView == null) {
+            mainHandler.postDelayed(autoDimRunnable, AUTO_DIM_DELAY_MS)
+        }
     }
 
     private fun startMinimalForeground() {
@@ -234,7 +262,7 @@ class FloatingBallService : Service() {
 
         val notification = Notification.Builder(this, channelId)
             .setContentTitle("Bob Active")
-            .setContentText("Tap: action • Hold: switch mode • 2× tap: exit")
+            .setContentText("Tap: action • Hold: mode ring • 2× tap: exit")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .build()
 
@@ -248,7 +276,7 @@ class FloatingBallService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         mainHandler.removeCallbacks(autoDimRunnable)
-        snapAnimator?.cancel()
+        dismissModeSelectorRing()
         ballView.cleanup()
         if (ballView.isAttachedToWindow) {
             windowManager.removeView(ballView)

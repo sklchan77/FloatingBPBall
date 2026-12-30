@@ -6,37 +6,46 @@ import android.os.SystemClock
 import kotlin.math.*
 
 /**
- * Real-Time 3D Earth Globe Renderer (Pure Kotlin, Zero External Libraries).
+ * Real-Time 3D Earth Globe Renderer with Solid 3D Sun & Solid 3D Moon (Zero External Libraries).
  *
  * - Real-world continents, ocean bathymetry, biomes, and night city lights (Natural Earth).
- * - Live astronomical solar declination & subsolar longitude from current UTC time.
- * - Real-time curved day/night terminator with twilight glow, ocean Sun glint,
- *   glowing golden city lights on the night hemisphere, and Rayleigh atmospheric limb glow.
- * - Smooth West-to-East axial rotation at exact 360 degrees per 30 minutes.
+ * - Live astronomical solar & lunar ephemeris (subsolar & sublunar lat/lon + real lunar phase).
+ * - Real-time curved day/night terminator, twilight glow, ocean Sun glint, golden night city
+ *   lights, and blue Rayleigh atmospheric limb scattering.
+ * - Solid 3D Sun (limb-darkened plasma star + corona) and solid 3D Moon (cratered sphere lit
+ *   dynamically by the live Sun vector) projected above their real locations over Earth with
+ *   perspective scaling, ground nadir markers, subtle altitude tethers, and front/back occlusion.
+ * - Locked 100% in sync with Earth's smooth West-to-East 360° per 30-minute rotation.
  * - Single Tap smoothly glides to center on your local timezone's longitude for 5 seconds.
- * - Orbiting Mini Moon shaded to the live astronomical lunar phase.
  */
 class EarthGlobeRenderer(private val context: Context) {
 
     companion object {
         private const val BUFFER_SIZE = 160
+        private const val SUN_SPRITE_SIZE = 56
+        private const val MOON_SPRITE_SIZE = 44
         private const val ROTATION_PERIOD_MS = 30.0 * 60.0 * 1000.0
         private const val CAM_LAT_DEG = 15.0
         private const val FOCUS_GLIDE_MS = 1000L
         private const val FOCUS_HOLD_MS = 5000L
-        private const val MOON_ORBIT_PERIOD_MS = 48000.0
+
+        // Orbital projection altitudes (relative to Earth radius; stay cleanly inside 96dp view)
+        private const val SUN_ORBIT_MULT = 1.19f
+        private const val MOON_ORBIT_MULT = 1.16f
     }
 
     private var initialized = false
     private var texW = 512
     private var texH = 256
 
+    // Earth texture arrays
     private lateinit var dayR: IntArray
     private lateinit var dayG: IntArray
     private lateinit var dayB: IntArray
     private lateinit var oceanFlag: FloatArray
     private lateinit var lightsVal: FloatArray
 
+    // Earth precomputed sphere LUT
     private var pixelCount = 0
     private lateinit var pxIndex: IntArray
     private lateinit var pxNx: FloatArray
@@ -47,9 +56,29 @@ class EarthGlobeRenderer(private val context: Context) {
     private lateinit var pxFresnel: FloatArray
     private lateinit var pxEdgeAlpha: IntArray
 
+    // Mini 3D Moon texture & LUT (reuses R.raw.moon_albedo at 1/4 scale — tiny RAM!)
+    private var miniMoonPixelCount = 0
+    private lateinit var mmIndex: IntArray
+    private lateinit var mmNx: FloatArray
+    private lateinit var mmNy: FloatArray
+    private lateinit var mmNz: FloatArray
+    private lateinit var mmAlbR: FloatArray
+    private lateinit var mmAlbG: FloatArray
+    private lateinit var mmAlbB: FloatArray
+    private lateinit var mmFresnel: FloatArray
+    private lateinit var mmSphereA: FloatArray
+    private lateinit var mmHaloA: FloatArray
+
     private val framePixels = IntArray(BUFFER_SIZE * BUFFER_SIZE)
     private val globeBitmap = Bitmap.createBitmap(BUFFER_SIZE, BUFFER_SIZE, Bitmap.Config.ARGB_8888)
+
+    private val miniMoonPixels = IntArray(MOON_SPRITE_SIZE * MOON_SPRITE_SIZE)
+    private val miniMoonBitmap = Bitmap.createBitmap(MOON_SPRITE_SIZE, MOON_SPRITE_SIZE, Bitmap.Config.ARGB_8888)
+
+    private val miniSunBitmap = Bitmap.createBitmap(SUN_SPRITE_SIZE, SUN_SPRITE_SIZE, Bitmap.Config.ARGB_8888)
+
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val atmoHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -61,25 +90,35 @@ class EarthGlobeRenderer(private val context: Context) {
         color = Color.parseColor("#67E8F9")
     }
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val moonGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.argb(95, 210, 232, 255)
+
+    private val tetherPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
     }
-    private val moonDarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.parseColor("#2A3447")
+    private val nadirRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
     }
-    private val moonLitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val nadirDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#F1F5F9")
     }
-    private val moonClipPath = Path()
-    private val moonOvalRect = RectF()
+    private val moonGroundShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
     private val destRect = RectF()
+    private val spriteRect = RectF()
 
     private var startElapsedMs = 0L
     private var initialCamLonRad = 0.0
     private var currentCamLonRad = 0.0
+
+    // Latest camera-space positions of Sun and Moon (locked directly to Earth's exact camLon!)
+    private var sunCamX = 0f
+    private var sunCamY = 0f
+    private var sunCamZ = 0f
+    private var moonCamX = 0f
+    private var moonCamY = 0f
+    private var moonCamZ = 0f
 
     private var focusState = 0
     private var focusStartMs = 0L
@@ -122,6 +161,9 @@ class EarthGlobeRenderer(private val context: Context) {
             floatArrayOf(0.0f, 1.0f),
             Shader.TileMode.CLAMP
         )
+
+        tetherPaint.strokeWidth = (radius * 0.032f).coerceAtLeast(1.4f)
+        nadirRingPaint.strokeWidth = (radius * 0.028f).coerceAtLeast(1.3f)
     }
 
     fun focusLocalTimezone() {
@@ -141,6 +183,8 @@ class EarthGlobeRenderer(private val context: Context) {
             inScaled = false
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
+
+        // 1. Load Earth day texture
         val rawDay = context.resources.openRawResource(R.raw.earth_day).use {
             BitmapFactory.decodeStream(it, null, opts)
         }!!
@@ -174,6 +218,7 @@ class EarthGlobeRenderer(private val context: Context) {
             oceanFlag[i] = diff.coerceIn(0f, 1f)
         }
 
+        // 2. Load night city lights texture
         val rawLights = context.resources.openRawResource(R.raw.earth_lights).use {
             BitmapFactory.decodeStream(it, null, opts)
         }!!
@@ -197,6 +242,7 @@ class EarthGlobeRenderer(private val context: Context) {
             }
         }
 
+        // 3. Precompute Earth sphere LUT
         val camLatRad = Math.toRadians(CAM_LAT_DEG)
         val sinC = sin(camLatRad)
         val cosC = cos(camLatRad)
@@ -253,10 +299,196 @@ class EarthGlobeRenderer(private val context: Context) {
         pxFresnel = tmpFresnel.copyOf(count)
         pxEdgeAlpha = tmpAlpha.copyOf(count)
 
+        // 4. Precompute solid 3D Sun sprite (limb-darkened plasma sphere + smooth golden corona)
+        buildMiniSunSprite()
+
+        // 5. Precompute mini 3D Moon sphere LUT (using real R.raw.moon_albedo at 1/4 resolution)
+        buildMiniMoonLut()
+
+        // 6. Start camera showing an iconic view (both Sun & Moon when within 125 deg, else terminator)
         startElapsedMs = SystemClock.elapsedRealtime()
-        val sun = AstronomyUtils.computeSunCoords()
-        initialCamLonRad = sun.subsolarLonRad - Math.toRadians(52.0)
+        val eph = AstronomyUtils.computeEphemeris()
+        var diff = eph.moon.subLonRad - eph.sun.subLonRad
+        while (diff > Math.PI) diff -= 2.0 * Math.PI
+        while (diff < -Math.PI) diff += 2.0 * Math.PI
+
+        initialCamLonRad = if (abs(diff) <= Math.toRadians(125.0)) {
+            eph.sun.subLonRad + diff * 0.5
+        } else {
+            eph.sun.subLonRad - Math.toRadians(50.0)
+        }
         currentCamLonRad = initialCamLonRad
+    }
+
+    private fun buildMiniSunSprite() {
+        val sz = SUN_SPRITE_SIZE
+        val pixels = IntArray(sz * sz)
+        val rCore = 0.52f
+        val half = sz * 0.5f
+
+        for (y in 0 until sz) {
+            val gy = 1f - (y + 0.5f) / half
+            for (x in 0 until sz) {
+                val gx = (x + 0.5f) / half - 1f
+                val d = sqrt(gx * gx + gy * gy)
+                val sphereA = ((rCore - d) * half).coerceIn(0f, 1f)
+                val rn = (d / rCore).coerceIn(0f, 1f)
+                val mu = sqrt((1f - rn * rn).coerceAtLeast(0f)).pow(0.62f)
+
+                var cr = 1.00f * (1f - mu) + 1.00f * mu
+                var cg = 0.46f * (1f - mu) + 0.98f * mu
+                var cb = 0.06f * (1f - mu) + 0.82f * mu
+
+                val hx = gx + 0.12f
+                val hy = gy - 0.12f
+                val hot = exp(-(hx * hx + hy * hy) / 0.08f) * 0.25f
+                cr += hot * 1.00f
+                cg += hot * 1.00f
+                cb += hot * 0.95f
+
+                val cDist = ((d - rCore * 0.92f).coerceAtLeast(0f) / 0.21f)
+                val corona = if (d < 1.02f) exp(-cDist.pow(1.45f)) * 0.88f else 0f
+                val corFade = ((d - rCore) / 0.45f).coerceIn(0f, 1f) * 0.45f
+                val corR = 1.00f * (1f - corFade)
+                val corG = 0.72f * (1f - corFade)
+                val corB = 0.16f * (1f - corFade)
+
+                val invSA = 1f - sphereA
+                val outR = corR * corona * invSA + cr * sphereA
+                val outG = corG * corona * invSA + cg * sphereA
+                val outB = corB * corona * invSA + cb * sphereA
+                val outA = max(sphereA, corona * 0.78f).coerceIn(0f, 1f)
+
+                val ia = (outA * 255f).toInt().coerceIn(0, 255)
+                val ir = (outR * 255f).toInt().coerceIn(0, 255)
+                val ig = (outG * 255f).toInt().coerceIn(0, 255)
+                val ib = (outB * 255f).toInt().coerceIn(0, 255)
+                pixels[y * sz + x] = (ia shl 24) or (ir shl 16) or (ig shl 8) or ib
+            }
+        }
+        miniSunBitmap.setPixels(pixels, 0, sz, 0, 0, sz, sz)
+    }
+
+    private fun buildMiniMoonLut() {
+        val opts = BitmapFactory.Options().apply {
+            inScaled = false
+            inSampleSize = 4 // 128x64 tiny lunar texture
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val raw = context.resources.openRawResource(R.raw.moon_albedo).use {
+            BitmapFactory.decodeStream(it, null, opts)
+        }!!
+        val bmp = if (raw.config != Bitmap.Config.ARGB_8888) {
+            raw.copy(Bitmap.Config.ARGB_8888, false).also { raw.recycle() }
+        } else {
+            raw
+        }
+        val mw = bmp.width
+        val mh = bmp.height
+        val mp = IntArray(mw * mh)
+        bmp.getPixels(mp, 0, mw, 0, 0, mw, mh)
+        bmp.recycle()
+
+        val sz = MOON_SPRITE_SIZE
+        val half = sz * 0.5f
+        val rCore = 0.60f
+        val maxN = sz * sz
+
+        val tIdx = IntArray(maxN)
+        val tNx = FloatArray(maxN)
+        val tNy = FloatArray(maxN)
+        val tNz = FloatArray(maxN)
+        val tR = FloatArray(maxN)
+        val tG = FloatArray(maxN)
+        val tB = FloatArray(maxN)
+        val tFres = FloatArray(maxN)
+        val tSpA = FloatArray(maxN)
+        val tHlA = FloatArray(maxN)
+
+        var count = 0
+        for (y in 0 until sz) {
+            val gy = 1f - (y + 0.5f) / half
+            for (x in 0 until sz) {
+                val gx = (x + 0.5f) / half - 1f
+                val d = sqrt(gx * gx + gy * gy)
+                if (d <= 1.0f) {
+                    val mx = (gx / rCore)
+                    val my = (gy / rCore)
+                    val r2 = mx * mx + my * my
+                    val mz = sqrt((1f - r2).coerceAtLeast(0f))
+                    val sphereA = ((rCore - d) * half).coerceIn(0f, 1f)
+                    val hDist = ((d - rCore * 0.90f).coerceAtLeast(0f) / 0.18f)
+                    val haloA = exp(-hDist.pow(1.7f)) * 0.44f
+
+                    val lat = asin(my.coerceIn(-1f, 1f).toDouble())
+                    val lon = atan2(mx.toDouble(), mz.toDouble())
+                    val u = (((lon / (2.0 * Math.PI) + 0.5) % 1.0) * mw).toInt().coerceIn(0, mw - 1)
+                    val v = ((0.5 - lat / Math.PI) * mh).toInt().coerceIn(0, mh - 1)
+                    val c = mp[v * mw + u]
+
+                    tIdx[count] = y * sz + x
+                    tNx[count] = mx
+                    tNy[count] = my
+                    tNz[count] = mz
+                    tR[count] = ((c shr 16) and 0xFF) * (1f / 255f)
+                    tG[count] = ((c shr 8) and 0xFF) * (1f / 255f)
+                    tB[count] = (c and 0xFF) * (1f / 255f)
+                    tFres[count] = (1f - mz).pow(2.5f)
+                    tSpA[count] = sphereA
+                    tHlA[count] = haloA
+                    count++
+                }
+            }
+        }
+
+        miniMoonPixelCount = count
+        mmIndex = tIdx.copyOf(count)
+        mmNx = tNx.copyOf(count)
+        mmNy = tNy.copyOf(count)
+        mmNz = tNz.copyOf(count)
+        mmAlbR = tR.copyOf(count)
+        mmAlbG = tG.copyOf(count)
+        mmAlbB = tB.copyOf(count)
+        mmFresnel = tFres.copyOf(count)
+        mmSphereA = tSpA.copyOf(count)
+        mmHaloA = tHlA.copyOf(count)
+    }
+
+    private fun updateMiniMoonSprite(sunX: Float, sunY: Float, sunZ: Float) {
+        for (i in 0 until miniMoonPixelCount) {
+            val sa = mmSphereA[i]
+            val ha = mmHaloA[i]
+            if (sa <= 0.002f && ha <= 0.002f) {
+                miniMoonPixels[mmIndex[i]] = 0
+                continue
+            }
+
+            val nx = mmNx[i]
+            val ny = mmNy[i]
+            val nz = mmNz[i]
+            val ndotl = nx * sunX + ny * sunY + nz * sunZ
+            val lit = if (ndotl > 0f) ndotl.pow(0.72f) else 0f
+            val shade = 0.16f + 1.02f * lit
+            val dark = 1f - lit
+            val fres = mmFresnel[i] * (ndotl + 0.55f).coerceIn(0.22f, 1f) * 0.40f
+
+            val cr = mmAlbR[i] * shade + mmAlbR[i] * dark * 0.05f + fres * 0.85f
+            val cg = mmAlbG[i] * shade + mmAlbG[i] * dark * 0.09f + fres * 0.92f
+            val cb = mmAlbB[i] * shade + mmAlbB[i] * dark * 0.18f + fres * 1.00f
+
+            val invSA = 1f - sa
+            val outR = 0.78f * ha * invSA + cr * sa
+            val outG = 0.88f * ha * invSA + cg * sa
+            val outB = 1.00f * ha * invSA + cb * sa
+            val outA = max(sa, ha * 0.65f).coerceIn(0f, 1f)
+
+            val ia = (outA * 255f).toInt().coerceIn(0, 255)
+            val ir = (outR * 255f).toInt().coerceIn(0, 255)
+            val ig = (outG * 255f).toInt().coerceIn(0, 255)
+            val ib = (outB * 255f).toInt().coerceIn(0, 255)
+            miniMoonPixels[mmIndex[i]] = (ia shl 24) or (ir shl 16) or (ig shl 8) or ib
+        }
+        miniMoonBitmap.setPixels(miniMoonPixels, 0, MOON_SPRITE_SIZE, 0, 0, MOON_SPRITE_SIZE, MOON_SPRITE_SIZE)
     }
 
     private fun computeCameraLonRad(): Double {
@@ -295,7 +527,9 @@ class EarthGlobeRenderer(private val context: Context) {
     fun renderFrame() {
         ensureInitialized()
 
-        val sun = AstronomyUtils.computeSunCoords()
+        val eph = AstronomyUtils.computeEphemeris()
+        val sun = eph.sun
+        val moon = eph.moon
         val camLon = computeCameraLonRad()
         currentCamLonRad = camLon
 
@@ -305,13 +539,23 @@ class EarthGlobeRenderer(private val context: Context) {
         val cosLon = cos(camLon)
         val sinLon = sin(camLon)
 
+        // Camera orthonormal basis in Earth-fixed frame
         val fx = cosLat * cosLon; val fy = cosLat * sinLon; val fz = sinLat
         val rx = -sinLon;         val ry = cosLon
         val ux = -sinLat * cosLon; val uy = -sinLat * sinLon; val uz = cosLat
 
+        // Project both Sun and Moon into camera space (exact lockstep with Earth rotation!)
         val sunX = (sun.sx * rx + sun.sy * ry).toFloat()
         val sunY = (sun.sx * ux + sun.sy * uy + sun.sz * uz).toFloat()
         val sunZ = (sun.sx * fx + sun.sy * fy + sun.sz * fz).toFloat()
+        sunCamX = sunX; sunCamY = sunY; sunCamZ = sunZ
+
+        moonCamX = (moon.sx * rx + moon.sy * ry).toFloat()
+        moonCamY = (moon.sx * ux + moon.sy * uy + moon.sz * uz).toFloat()
+        moonCamZ = (moon.sx * fx + moon.sy * fy + moon.sz * fz).toFloat()
+
+        // Render live 3D Moon lighting aligned directly with the real Sun vector
+        updateMiniMoonSprite(sunX, sunY, sunZ)
 
         var hx = sunX
         var hy = sunY
@@ -419,14 +663,30 @@ class EarthGlobeRenderer(private val context: Context) {
             renderFrame()
         }
 
-        val orbitAng = ((SystemClock.elapsedRealtime() % MOON_ORBIT_PERIOD_MS.toLong()) / MOON_ORBIT_PERIOD_MS) * 2.0 * Math.PI
-        val orbitR = radius * 1.075f
-        val mx = cx + (cos(orbitAng) * orbitR).toFloat()
-        val my = cy + (sin(orbitAng) * orbitR).toFloat()
+        // Depth-sort far-side bodies behind Earth (Earth naturally occludes them!)
+        val sunBehind = sunCamZ < 0f
+        val moonBehind = moonCamZ < 0f
+        if (sunBehind && moonBehind) {
+            if (sunCamZ <= moonCamZ) {
+                drawSunBody(canvas)
+                drawMoonBody(canvas)
+            } else {
+                drawMoonBody(canvas)
+                drawSunBody(canvas)
+            }
+        } else if (sunBehind) {
+            drawSunBody(canvas)
+        } else if (moonBehind) {
+            drawMoonBody(canvas)
+        }
 
+        // 1. Subtle outer atmospheric halo
         canvas.drawCircle(cx, cy, radius * 1.13f, atmoHaloPaint)
+
+        // 2. Real-time 3D Earth sphere
         canvas.drawBitmap(globeBitmap, null, destRect, bitmapPaint)
 
+        // 3. Subtle gyroscope-reactive glass sheen
         canvas.save()
         canvas.clipPath(clipPath)
         canvas.translate(
@@ -436,45 +696,104 @@ class EarthGlobeRenderer(private val context: Context) {
         canvas.drawCircle(0f, 0f, radius * 0.42f, sheenPaint)
         canvas.restore()
 
+        // 4. Delicate orbital glass rim
         canvas.drawCircle(cx, cy, radius - 0.8f, rimPaint)
 
+        // 5. Cyan focus pulse when gliding to home timezone
         if (focusState == 1) {
             val t = ((SystemClock.elapsedRealtime() - focusStartMs).toFloat() / FOCUS_GLIDE_MS).coerceIn(0f, 1f)
             focusRingPaint.alpha = ((1f - t) * 190f).toInt().coerceIn(0, 190)
             canvas.drawCircle(cx, cy, radius + 2.5f, focusRingPaint)
         }
 
-        drawOrbitingMiniMoon(canvas, mx, my, radius * 0.115f)
+        // 6. Front-hemisphere ground nadir markers & altitude tethers (on top of Earth surface)
+        if (!moonBehind) drawMoonNadir(canvas, clipPath)
+        if (!sunBehind) drawSunNadir(canvas)
+
+        // 7. Depth-sort near-side solid 3D Sun & Moon in front of Earth
+        if (!sunBehind && !moonBehind) {
+            if (sunCamZ <= moonCamZ) {
+                drawSunBody(canvas)
+                drawMoonBody(canvas)
+            } else {
+                drawMoonBody(canvas)
+                drawSunBody(canvas)
+            }
+        } else if (!sunBehind) {
+            drawSunBody(canvas)
+        } else if (!moonBehind) {
+            drawMoonBody(canvas)
+        }
     }
 
-    private fun drawOrbitingMiniMoon(canvas: Canvas, mx: Float, my: Float, mr: Float) {
-        val phase = AstronomyUtils.lunarPhase()
-        canvas.drawCircle(mx, my, mr * 1.65f, moonGlowPaint)
-        canvas.drawCircle(mx, my, mr, moonDarkPaint)
+    private fun drawSunNadir(canvas: Canvas) {
+        if (sunCamZ <= 0.04f) return
+        val nx = cx + sunCamX * radius
+        val ny = cy - sunCamY * radius
+        val bx = cx + sunCamX * (radius * SUN_ORBIT_MULT)
+        val by = cy - sunCamY * (radius * SUN_ORBIT_MULT)
+        val a = (min(1f, sunCamZ * 1.4f) * 155f).toInt().coerceIn(0, 155)
 
-        moonClipPath.reset()
-        moonClipPath.addCircle(mx, my, mr, Path.Direction.CW)
+        tetherPaint.color = Color.argb(a / 2, 255, 224, 128)
+        canvas.drawLine(nx, ny, bx, by, tetherPaint)
+
+        nadirRingPaint.color = Color.argb(a, 255, 235, 150)
+        canvas.drawCircle(nx, ny, radius * 0.048f, nadirRingPaint)
+
+        nadirDotPaint.color = Color.argb(a, 255, 248, 200)
+        canvas.drawCircle(nx, ny, radius * 0.018f, nadirDotPaint)
+    }
+
+    private fun drawMoonNadir(canvas: Canvas, clipPath: Path) {
+        if (moonCamZ <= 0.04f) return
+        val nx = cx + moonCamX * radius
+        val ny = cy - moonCamY * radius
+        val bx = cx + moonCamX * (radius * MOON_ORBIT_MULT)
+        val by = cy - moonCamY * (radius * MOON_ORBIT_MULT)
+        val a = (min(1f, moonCamZ * 1.4f) * 145f).toInt().coerceIn(0, 145)
+
+        // Subtle soft shadow pool on Earth's surface beneath the floating 3D Moon
         canvas.save()
-        canvas.clipPath(moonClipPath)
-
-        val waxing = phase < 0.5
-        val illumWidth = (cos(phase * 2.0 * Math.PI) * mr).toFloat()
-
-        if (waxing) {
-            canvas.drawRect(mx, my - mr, mx + mr, my + mr, moonLitPaint)
-            moonOvalRect.set(mx - abs(illumWidth), my - mr, mx + abs(illumWidth), my + mr)
-            canvas.drawOval(moonOvalRect, if (phase < 0.25) moonDarkPaint else moonLitPaint)
-        } else {
-            canvas.drawRect(mx - mr, my - mr, mx, my + mr, moonLitPaint)
-            moonOvalRect.set(mx - abs(illumWidth), my - mr, mx + abs(illumWidth), my + mr)
-            canvas.drawOval(moonOvalRect, if (phase < 0.75) moonLitPaint else moonDarkPaint)
-        }
+        canvas.clipPath(clipPath)
+        moonGroundShadowPaint.color = Color.argb((a * 0.35f).toInt(), 0, 4, 12)
+        canvas.drawCircle(nx, ny, radius * 0.095f, moonGroundShadowPaint)
         canvas.restore()
+
+        tetherPaint.color = Color.argb(a / 2, 200, 226, 255)
+        canvas.drawLine(nx, ny, bx, by, tetherPaint)
+
+        nadirRingPaint.color = Color.argb(a, 218, 236, 255)
+        canvas.drawCircle(nx, ny, radius * 0.044f, nadirRingPaint)
+
+        nadirDotPaint.color = Color.argb(a, 240, 248, 255)
+        canvas.drawCircle(nx, ny, radius * 0.016f, nadirDotPaint)
+    }
+
+    private fun drawSunBody(canvas: Canvas) {
+        val depth01 = (sunCamZ + 1f) * 0.5f
+        val sc = 0.76f + 0.42f * depth01
+        val bx = cx + sunCamX * (radius * SUN_ORBIT_MULT)
+        val by = cy - sunCamY * (radius * SUN_ORBIT_MULT)
+        val halfSpr = radius * 0.21f * sc
+        spriteRect.set(bx - halfSpr, by - halfSpr, bx + halfSpr, by + halfSpr)
+        bodyPaint.alpha = if (sunCamZ >= 0f) 255 else 218
+        canvas.drawBitmap(miniSunBitmap, null, spriteRect, bodyPaint)
+    }
+
+    private fun drawMoonBody(canvas: Canvas) {
+        val depth01 = (moonCamZ + 1f) * 0.5f
+        val sc = 0.76f + 0.42f * depth01
+        val bx = cx + moonCamX * (radius * MOON_ORBIT_MULT)
+        val by = cy - moonCamY * (radius * MOON_ORBIT_MULT)
+        val halfSpr = radius * 0.17f * sc
+        spriteRect.set(bx - halfSpr, by - halfSpr, bx + halfSpr, by + halfSpr)
+        bodyPaint.alpha = if (moonCamZ >= 0f) 255 else 210
+        canvas.drawBitmap(miniMoonBitmap, null, spriteRect, bodyPaint)
     }
 
     fun cleanup() {
-        if (!globeBitmap.isRecycled) {
-            globeBitmap.recycle()
-        }
+        if (!globeBitmap.isRecycled) globeBitmap.recycle()
+        if (!miniMoonBitmap.isRecycled) miniMoonBitmap.recycle()
+        if (!miniSunBitmap.isRecycled) miniSunBitmap.recycle()
     }
 }
