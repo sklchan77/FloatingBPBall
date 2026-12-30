@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.*
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.animation.DecelerateInterpolator
@@ -14,66 +15,115 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-enum class OrbMode {
-    GLOBE,
-    CLOCK,
-    BP;
+enum class OrbMode(val shortLabel: String) {
+    GLOBE("EARTH"),
+    CLOCK("CLOCK"),
+    BP("B • P"),
+    MOON("MOON"),
+    BATTERY("POWER"),
+    COMPASS("NORTH"),
+    ZEN("ZEN");
 
-    fun next(): OrbMode = when (this) {
-        GLOBE -> CLOCK
-        CLOCK -> BP
-        BP -> GLOBE
+    fun next(): OrbMode {
+        val all = values()
+        return all[(ordinal + 1) % all.size]
+    }
+
+    companion object {
+        fun fromName(name: String?): OrbMode =
+            values().firstOrNull { it.name == name } ?: GLOBE
     }
 }
 
-class Ball3DView(context: Context) : View(context) {
+class Ball3DView(
+    context: Context,
+    initialMode: OrbMode = OrbMode.GLOBE,
+    private val onModeChanged: (OrbMode) -> Unit = {},
+    private val onUserActivity: () -> Unit = {}
+) : View(context) {
 
-    // Start directly on 3D Earth (Bob)
-    var currentMode: OrbMode = OrbMode.GLOBE
+    var currentMode: OrbMode = initialMode
         private set
 
     private val randomEngine = EliteRandomEngine()
-    private val clockRenderer = AnalogueClockRenderer()
     private val globeRenderer = EarthGlobeRenderer(context.applicationContext)
+    private val clockRenderer = AnalogueClockRenderer()
+    private val moonRenderer = Moon3DRenderer(context.applicationContext)
+    private val batteryRenderer = BatteryOrbRenderer(context.applicationContext)
+    private val compassRenderer = CompassRenderer()
+    private val zenRenderer = ZenOrbRenderer {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
 
-    // BP 3D spin state
+    private val sensorController = OrbSensorController(context.applicationContext) {
+        if (currentMode == OrbMode.BP && !isSpinning) {
+            invalidate()
+        }
+    }
+
     private var angleDeg = 0f
     private var hasSpun = false
     private var isSpinning = false
+    private var lastHalfTurnTick = -1
     private var spinAnimator: ValueAnimator? = null
+    private val bpHistory = ArrayList<Boolean>(6)
 
-    // Smooth mode transition pulse animation
     private var morphScale = 1f
     private var morphGlowAlpha = 0
     private var morphAnimator: ValueAnimator? = null
+    private var modeLabelStartMs = 0L
 
-    // Mode-aware background ticker (4Hz in Globe, 10Hz in Clock, 0% CPU in idle BP)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val tickerRunnable = object : Runnable {
         override fun run() {
+            val now = SystemClock.elapsedRealtime()
+            val labelVisible = (modeLabelStartMs > 0L && now - modeLabelStartMs < 1300L)
+
             when (currentMode) {
-                OrbMode.CLOCK -> {
-                    invalidate()
-                    mainHandler.postDelayed(this, 100L) // Smooth 10Hz mechanical watch sweep
-                }
                 OrbMode.GLOBE -> {
                     globeRenderer.renderFrame()
                     invalidate()
-                    mainHandler.postDelayed(this, 250L) // Butter-smooth 4Hz live Earth & Sun update
+                    val delay = if (globeRenderer.isHighFpsNeeded() || labelVisible) 33L else 250L
+                    mainHandler.postDelayed(this, delay)
+                }
+                OrbMode.CLOCK -> {
+                    invalidate()
+                    val delay = if (clockRenderer.isTimerRunning || labelVisible) 50L else 100L
+                    mainHandler.postDelayed(this, delay)
+                }
+                OrbMode.MOON -> {
+                    moonRenderer.renderFrame()
+                    invalidate()
+                    val delay = if (moonRenderer.isShowcasing() || labelVisible) 33L else 1000L
+                    mainHandler.postDelayed(this, delay)
+                }
+                OrbMode.BATTERY -> {
+                    batteryRenderer.addSlosh(sensorController.consumeSloshImpulse())
+                    invalidate()
+                    mainHandler.postDelayed(this, 33L)
+                }
+                OrbMode.COMPASS -> {
+                    invalidate()
+                    mainHandler.postDelayed(this, 33L)
+                }
+                OrbMode.ZEN -> {
+                    invalidate()
+                    mainHandler.postDelayed(this, 33L)
                 }
                 OrbMode.BP -> {
-                    // Idle BP requires zero background polling
+                    if (labelVisible) {
+                        invalidate()
+                        mainHandler.postDelayed(this, 33L)
+                    }
                 }
             }
         }
     }
 
-    // Luxury Dark Jewel Palette: Banker (Deep Ruby Crimson), Player (Deep Royal Sapphire), Idle (Obsidian)
     private val colorRed = Color.parseColor("#9E1324")
     private val colorBlue = Color.parseColor("#0F3878")
     private val colorIdle = Color.parseColor("#1C242B")
 
-    // Reusable Paints (zero allocations in onDraw)
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shadingPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -97,28 +147,51 @@ class Ball3DView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
+    private val historyDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val historyRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(235, 255, 244, 210)
+    }
     private val morphRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 3.5f
         color = Color.parseColor("#F3DDA0")
+    }
+    private val pillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(215, 8, 13, 24)
+    }
+    private val pillBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.4f
+        color = Color.argb(190, 232, 206, 146)
+    }
+    private val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFF7E4")
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        letterSpacing = 0.14f
     }
 
     private var cx = 0f
     private var cy = 0f
     private var radius = 0f
     private val ovalRect = RectF()
+    private val pillRect = RectF()
     private val clipPath = Path()
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        mainHandler.removeCallbacks(tickerRunnable)
-        if (currentMode != OrbMode.BP) {
-            mainHandler.post(tickerRunnable)
-        }
+        sensorController.start()
+        sensorController.setCompassActive(currentMode == OrbMode.COMPASS)
+        if (currentMode == OrbMode.BATTERY) batteryRenderer.refreshBatteryNow()
+        if (currentMode == OrbMode.ZEN) zenRenderer.onEnter()
+        restartTicker()
     }
 
     override fun onDetachedFromWindow() {
         mainHandler.removeCallbacks(tickerRunnable)
+        sensorController.stop()
         super.onDetachedFromWindow()
     }
 
@@ -150,7 +223,7 @@ class Ball3DView(context: Context) : View(context) {
         )
 
         specularPaint.shader = RadialGradient(
-            cx - radius * 0.32f, cy - radius * 0.36f, radius * 0.45f,
+            0f, 0f, radius * 0.44f,
             intArrayOf(Color.argb(195, 255, 255, 255), Color.TRANSPARENT),
             floatArrayOf(0.0f, 1.0f),
             Shader.TileMode.CLAMP
@@ -163,39 +236,81 @@ class Ball3DView(context: Context) : View(context) {
             Shader.TileMode.CLAMP
         )
 
-        textPaint.textSize = radius * 0.95f
-        textShadowPaint.textSize = radius * 0.95f
+        textPaint.textSize = radius * 0.92f
+        textShadowPaint.textSize = radius * 0.92f
+        historyRingPaint.strokeWidth = radius * 0.025f
+        pillTextPaint.textSize = radius * 0.21f
 
-        clockRenderer.updateMetrics(cx, cy, radius)
         globeRenderer.updateMetrics(cx, cy, radius)
+        clockRenderer.updateMetrics(cx, cy, radius)
+        moonRenderer.updateMetrics(cx, cy, radius)
+        batteryRenderer.updateMetrics(cx, cy, radius)
+        compassRenderer.updateMetrics(cx, cy, radius)
+        zenRenderer.updateMetrics(cx, cy, radius)
     }
 
     fun onSingleTap(touchX: Float = 0f, touchY: Float = 0f) {
-        if (currentMode == OrbMode.BP) {
-            spin(touchX, touchY)
+        onUserActivity()
+        when (currentMode) {
+            OrbMode.GLOBE -> {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                globeRenderer.focusLocalTimezone()
+                restartTicker()
+            }
+            OrbMode.CLOCK -> {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                clockRenderer.toggleFocusTimer()
+                restartTicker()
+            }
+            OrbMode.BP -> {
+                spin(touchX, touchY)
+            }
+            OrbMode.MOON -> {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                moonRenderer.triggerPhaseShowcase()
+                restartTicker()
+            }
+            OrbMode.BATTERY -> {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                batteryRenderer.triggerSplash()
+                invalidate()
+            }
+            OrbMode.COMPASS -> {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                compassRenderer.toggleDigitalReadout()
+                invalidate()
+            }
+            OrbMode.ZEN -> {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                zenRenderer.toggleHapticCue()
+                invalidate()
+            }
         }
     }
 
-    /**
-     * Cycles infinitely on Long Press: 3D Earth -> Clock -> BP Ball -> 3D Earth
-     */
     fun cycleMode() {
+        onUserActivity()
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         spinAnimator?.cancel()
         isSpinning = false
         mainHandler.removeCallbacks(tickerRunnable)
 
         currentMode = currentMode.next()
+        onModeChanged(currentMode)
+        modeLabelStartMs = SystemClock.elapsedRealtime()
 
-        if (currentMode == OrbMode.GLOBE) {
-            globeRenderer.renderFrame()
+        sensorController.setCompassActive(currentMode == OrbMode.COMPASS)
+
+        when (currentMode) {
+            OrbMode.GLOBE -> globeRenderer.renderFrame()
+            OrbMode.MOON -> moonRenderer.renderFrame()
+            OrbMode.BATTERY -> batteryRenderer.refreshBatteryNow()
+            OrbMode.ZEN -> zenRenderer.onEnter()
+            else -> {}
         }
 
-        if (currentMode != OrbMode.BP) {
-            mainHandler.post(tickerRunnable)
-        }
+        restartTicker()
 
-        // Elegant 320ms spring-like scale + champagne shimmer ring transition
         morphAnimator?.cancel()
         morphAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 320L
@@ -217,6 +332,11 @@ class Ball3DView(context: Context) : View(context) {
         }
     }
 
+    private fun restartTicker() {
+        mainHandler.removeCallbacks(tickerRunnable)
+        mainHandler.post(tickerRunnable)
+    }
+
     private fun spin(touchX: Float, touchY: Float) {
         if (isSpinning) return
         isSpinning = true
@@ -228,20 +348,29 @@ class Ball3DView(context: Context) : View(context) {
         val targetRemainder = if (isBanker) 0f else 180f
         val deltaToTarget = (targetRemainder - startAngle + 360f) % 360f
         val endAngle = startAngle + (360f * 5) + deltaToTarget
+        lastHalfTurnTick = (startAngle / 180f).toInt()
 
         spinAnimator?.cancel()
         spinAnimator = ValueAnimator.ofFloat(startAngle, endAngle).apply {
-            duration = 2000L // Exact 2-second spin
+            duration = 2000L
             interpolator = DecelerateInterpolator(2.2f)
             addUpdateListener { anim ->
                 angleDeg = anim.animatedValue as Float
+                val halfTurn = (angleDeg / 180f).toInt()
+                if (halfTurn != lastHalfTurnTick) {
+                    lastHalfTurnTick = halfTurn
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
                 invalidate()
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     isSpinning = false
                     angleDeg = targetRemainder
+                    if (bpHistory.size >= 6) bpHistory.removeAt(0)
+                    bpHistory.add(isBanker)
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    onUserActivity()
                     invalidate()
                 }
             })
@@ -251,38 +380,76 @@ class Ball3DView(context: Context) : View(context) {
 
     fun cleanup() {
         mainHandler.removeCallbacks(tickerRunnable)
+        sensorController.stop()
         spinAnimator?.cancel()
         morphAnimator?.cancel()
         globeRenderer.cleanup()
+        moonRenderer.cleanup()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+
+        val tx = sensorController.tiltX
+        val ty = sensorController.tiltY
 
         canvas.save()
         if (morphScale != 1f) {
             canvas.scale(morphScale, morphScale, cx, cy)
         }
 
-        // Floating drop shadow common to all 3 orb modes
         canvas.drawCircle(cx, cy + radius * 0.12f, radius * 1.12f, shadowPaint)
 
         when (currentMode) {
-            OrbMode.GLOBE -> globeRenderer.draw(canvas)
-            OrbMode.CLOCK -> clockRenderer.draw(canvas, clipPath)
-            OrbMode.BP -> drawBpOrb(canvas)
+            OrbMode.GLOBE -> globeRenderer.draw(canvas, clipPath, tx, ty)
+            OrbMode.CLOCK -> clockRenderer.draw(canvas, clipPath, tx, ty)
+            OrbMode.BP -> drawBpOrb(canvas, tx, ty)
+            OrbMode.MOON -> moonRenderer.draw(canvas, clipPath, tx, ty)
+            OrbMode.BATTERY -> batteryRenderer.draw(canvas, clipPath, tx, ty, sensorController.liquidTiltRad)
+            OrbMode.COMPASS -> compassRenderer.draw(canvas, clipPath, sensorController.azimuthDeg, tx, ty)
+            OrbMode.ZEN -> zenRenderer.draw(canvas, clipPath, tx, ty)
         }
 
-        // Subtle champagne shimmer ring when switching modes
         if (morphGlowAlpha > 0) {
             morphRingPaint.alpha = morphGlowAlpha
             canvas.drawCircle(cx, cy, radius + 2f, morphRingPaint)
         }
 
+        drawModeSwitchPill(canvas)
+
         canvas.restore()
     }
 
-    private fun drawBpOrb(canvas: Canvas) {
+    private fun drawModeSwitchPill(canvas: Canvas) {
+        if (modeLabelStartMs <= 0L) return
+        val age = SystemClock.elapsedRealtime() - modeLabelStartMs
+        if (age >= 1250L) {
+            modeLabelStartMs = 0L
+            return
+        }
+        val alphaFrac = when {
+            age < 850L -> 1f
+            else -> 1f - (age - 850f) / 400f
+        }.coerceIn(0f, 1f)
+
+        val label = currentMode.shortLabel
+        val textW = pillTextPaint.measureText(label)
+        val pw = (textW + radius * 0.34f).coerceAtMost(radius * 1.65f)
+        val ph = radius * 0.36f
+        val py = cy + radius * 0.56f
+        pillRect.set(cx - pw * 0.5f, py - ph * 0.5f, cx + pw * 0.5f, py + ph * 0.5f)
+
+        pillBgPaint.alpha = (215 * alphaFrac).toInt()
+        pillBorderPaint.alpha = (195 * alphaFrac).toInt()
+        pillTextPaint.alpha = (255 * alphaFrac).toInt()
+
+        canvas.drawRoundRect(pillRect, ph * 0.5f, ph * 0.5f, pillBgPaint)
+        canvas.drawRoundRect(pillRect, ph * 0.5f, ph * 0.5f, pillBorderPaint)
+        val ty = pillRect.centerY() - (pillTextPaint.descent() + pillTextPaint.ascent()) * 0.5f
+        canvas.drawText(label, cx, ty, pillTextPaint)
+    }
+
+    private fun drawBpOrb(canvas: Canvas, tiltX: Float, tiltY: Float) {
         val rad = Math.toRadians(angleDeg.toDouble())
         val cosA = cos(rad).toFloat()
         val sinA = sin(rad).toFloat()
@@ -326,7 +493,7 @@ class Ball3DView(context: Context) : View(context) {
 
         if (scaleX > 0.06f) {
             canvas.save()
-            val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f
+            val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f - radius * 0.04f
             canvas.translate(cx + offsetX, textY)
             canvas.scale(scaleX, 1f)
             val alpha = (min(1f, scaleX * 1.4f) * 255).toInt()
@@ -337,8 +504,35 @@ class Ball3DView(context: Context) : View(context) {
             canvas.restore()
         }
 
+        if (bpHistory.isNotEmpty()) {
+            val n = bpHistory.size
+            val arcR = radius * 0.78f
+            val stepDeg = 13.5
+            val startDeg = 90.0 - (n - 1) * stepDeg * 0.5
+            val dotR = radius * 0.062f
+            for (i in 0 until n) {
+                val deg = startDeg + i * stepDeg
+                val aRad = Math.toRadians(deg)
+                val dx = cx + cos(aRad).toFloat() * arcR
+                val dy = cy + sin(aRad).toFloat() * arcR
+                val isB = bpHistory[i]
+                historyDotPaint.color = if (isB) Color.parseColor("#F43F5E") else Color.parseColor("#3B82F6")
+                historyDotPaint.alpha = if (i == n - 1) 255 else 195
+                canvas.drawCircle(dx, dy, if (i == n - 1) dotR * 1.15f else dotR, historyDotPaint)
+                if (i == n - 1) {
+                    canvas.drawCircle(dx, dy, dotR * 1.25f, historyRingPaint)
+                }
+            }
+        }
+
         canvas.drawCircle(cx, cy, radius, shadingPaint)
-        canvas.drawCircle(cx - radius * 0.28f, cy - radius * 0.30f, radius * 0.38f, specularPaint)
+        canvas.save()
+        canvas.translate(
+            cx - radius * 0.28f + tiltX * radius * 0.16f,
+            cy - radius * 0.30f + tiltY * radius * 0.16f
+        )
+        canvas.drawCircle(0f, 0f, radius * 0.42f, specularPaint)
+        canvas.restore()
         canvas.restore()
 
         canvas.drawCircle(cx, cy, radius - 1f, rimPaint)
