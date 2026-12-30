@@ -6,33 +6,27 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Deep Midnight Obsidian Radial Backdrop -->
+    <!-- Deep Midnight Space Radial Gradient -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="radial"
-                android:centerX="54"
+                android:centerX="58"
                 android:centerY="48"
                 android:gradientRadius="72">
-                <item android:offset="0.0" android:color="#FF1E293B" />
-                <item android:offset="0.65" android:color="#FF0F172A" />
-                <item android:offset="1.0" android:color="#FF060911" />
+                <item android:offset="0.0" android:color="#FF16274A" />
+                <item android:offset="0.58" android:color="#FF0B1326" />
+                <item android:offset="1.0" android:color="#FF040710" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Subtle Ambient Aura Behind Orb -->
-    <path android:pathData="M54,18 A36,36 0 1,1 54,90 A36,36 0 1,1 54,18 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="radial"
-                android:centerX="54"
-                android:centerY="54"
-                android:gradientRadius="36">
-                <item android:offset="0.0" android:color="#33FFFFFF" />
-                <item android:offset="0.6" android:color="#1264748B" />
-                <item android:offset="1.0" android:color="#00000000" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <!-- Subtle Distant Starlight Specks -->
+    <path android:pathData="M24,25 A0.8,0.8 0 1,1 24,26.6 A0.8,0.8 0 1,1 24,25 Z" android:fillColor="#99DCEBFF" />
+    <path android:pathData="M82,23 A0.7,0.7 0 1,1 82,24.4 A0.7,0.7 0 1,1 82,23 Z" android:fillColor="#88FFFFFF" />
+    <path android:pathData="M28,80 A0.65,0.65 0 1,1 28,81.3 A0.65,0.65 0 1,1 28,80 Z" android:fillColor="#77CBE4FF" />
+    <path android:pathData="M84,78 A0.8,0.8 0 1,1 84,79.6 A0.8,0.8 0 1,1 84,78 Z" android:fillColor="#99FFFFFF" />
+    <path android:pathData="M75,18 A0.5,0.5 0 1,1 75,19.0 A0.5,0.5 0 1,1 75,18 Z" android:fillColor="#66FFFFFF" />
+    <path android:pathData="M20,46 A0.55,0.55 0 1,1 20,47.1 A0.55,0.55 0 1,1 20,46 Z" android:fillColor="#66DCEBFF" />
+    <path android:pathData="M89,52 A0.55,0.55 0 1,1 89,53.1 A0.55,0.55 0 1,1 89,52 Z" android:fillColor="#77DCEBFF" />
 </vector>
